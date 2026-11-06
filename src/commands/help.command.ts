@@ -52,6 +52,13 @@ export function registerHelpCommand(app: App): void {
         type: "section",
         text: {
           type: "mrkdwn",
+          text: "*`/pr reviewed <bitbucket link> [pr-number]`*\nMark the commit or commit range in a Bitbucket link as reviewed by you.",
+        },
+      },
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
           text: "*`/pr mute`* / *`/pr unmute`*\nToggle your personal DM notifications on or off.",
         },
       },

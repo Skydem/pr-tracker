@@ -1,5 +1,6 @@
 import { prService, type PRWithReviewers } from "./pr.service.js";
-import { slackService, type AiReviewOutcome } from "./slack.service.js";
+import { slackService, type AiReviewOutcome, type SlackCommitLine } from "./slack.service.js";
+import { commitService } from "./commit.service.js";
 import type { HurryTarget } from "./dashboard.service.js";
 
 export class NotificationService {
@@ -194,6 +195,53 @@ export class NotificationService {
       await slackService.sendDM(authorSlackId, blocks, text);
     } catch (error) {
       console.error(`[NotificationService] Failed to notify author on re-reviewed for PR ${pr.id}:`, error);
+    }
+  }
+
+  async notifyReviewersOnCommitReviewRequested(
+    pr: PRWithReviewers,
+    reviewerUserIds: string[],
+    requesterName: string,
+    commits: SlackCommitLine[],
+    link: string
+  ): Promise<void> {
+    try {
+      const targets = pr.reviewers.filter((reviewer) => reviewerUserIds.includes(reviewer.userId));
+
+      for (const reviewer of targets) {
+        const slackUserId = reviewer.user.slackUserId;
+        if (!slackUserId || (await this.isUserMuted(slackUserId))) continue;
+
+        const pendingTotal = await commitService.pendingCount(pr.id, reviewer.userId);
+        const { blocks, text } = slackService.buildCommitReviewRequestedMessage(
+          pr,
+          requesterName,
+          commits,
+          link,
+          pendingTotal
+        );
+        await slackService.sendDM(slackUserId, blocks, text);
+      }
+    } catch (error) {
+      console.error(`[NotificationService] Failed to notify reviewers on commit review request for PR ${pr.id}:`, error);
+    }
+  }
+
+  async notifyAuthorOnCommitsReviewed(
+    pr: PRWithReviewers,
+    reviewerName: string,
+    reviewed: number,
+    remaining: number
+  ): Promise<void> {
+    try {
+      const authorSlackId = pr.author.slackUserId;
+      if (!authorSlackId || (await this.isUserMuted(authorSlackId))) return;
+
+      const { blocks, text } = slackService.buildCommitsReviewedMessage(pr, reviewerName, reviewed, remaining);
+
+      await slackService.sendDM(authorSlackId, blocks, text);
+    } catch (error) {
+      console.error(`[NotificationService] Failed to notify author on commits reviewed for PR ${pr.id}:`, error);
     }
   }
 

@@ -66,13 +66,66 @@ function firstName(displayName: string): string {
   return displayName.trim().split(/\s+/)[0] ?? displayName;
 }
 
-function reviewerChip(reviewer: BoardReviewer): string {
-  const token = STATE_TOKENS[reviewer.state];
-  const label = `${reviewer.displayName} — ${REVIEWER_STATE_LABELS[reviewer.state]}`;
-  return `<span class="chip chip-${token}" title="${escapeHtml(label)}"><span class="avatar avatar-${token}">${escapeHtml(initials(reviewer.displayName))}</span>${icon(reviewer.state, 13)}</span>`;
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function requestReReviewControl(pr: BoardPullRequest): string {
+function reviewerChip(reviewer: BoardReviewer): string {
+  const token = STATE_TOKENS[reviewer.state];
+  const notes = [
+    reviewer.pendingCommitCount > 0 ? `${plural(reviewer.pendingCommitCount, "commit")} to review` : null,
+    reviewer.newCommitCount > 0 ? `${plural(reviewer.newCommitCount, "new commit")} since their last review` : null,
+  ].filter((note): note is string => note !== null);
+  const label = [`${reviewer.displayName} — ${REVIEWER_STATE_LABELS[reviewer.state]}`, ...notes].join(" · ");
+  const pending =
+    reviewer.pendingCommitCount > 0 ? `<span class="chip-count chip-count-rere mono">${reviewer.pendingCommitCount}</span>` : "";
+  const fresh = reviewer.newCommitCount > 0 ? `<span class="chip-count mono">+${reviewer.newCommitCount}</span>` : "";
+  return `<span class="chip chip-${token}" title="${escapeHtml(label)}"><span class="avatar avatar-${token}">${escapeHtml(initials(reviewer.displayName))}</span>${icon(reviewer.state, 13)}${pending}${fresh}</span>`;
+}
+
+function reviewerOptions(pr: BoardPullRequest): string {
+  return pr.reviewers
+    .map((reviewer) => {
+      const fresh = reviewer.newCommitCount > 0 ? `<span class="small muted">+${reviewer.newCommitCount} new since their review</span>` : "";
+      return `<label class="rr-option"><input type="checkbox" name="reviewerIds" value="${escapeHtml(reviewer.userId)}"><span class="avatar avatar-plain">${escapeHtml(initials(reviewer.displayName))}</span>${escapeHtml(reviewer.displayName)}${fresh}</label>`;
+    })
+    .join("");
+}
+
+function requestCommitReviewControl(pr: BoardPullRequest, now: Date): string {
+  const dialogId = `rr-${pr.id}`;
+  const newestFirst = [...pr.commits].reverse();
+  const total = newestFirst.length;
+  const commitOptions = newestFirst
+    .map((commit, index) => {
+      const count = index + 1;
+      const scope = count === total ? "whole branch" : count === 1 ? "latest commit only" : `last ${count} commits`;
+      return `<label class="rr-commit"><input type="radio" name="fromHash" value="${escapeHtml(commit.hash)}" data-link="${escapeHtml(commit.linkToHead)}" data-count="${count}"${index === 0 ? " checked" : ""}><span class="rr-commit-body"><span class="rr-commit-line"><span class="mono muted">${escapeHtml(commit.shortHash)}</span><span class="rr-commit-summary">${escapeHtml(commit.summary)}</span></span><span class="small muted">${escapeHtml(commit.authorName)} · ${escapeHtml(formatAge(now.getTime() - commit.firstSeenAt.getTime()))} ago · ${escapeHtml(scope)}</span></span></label>`;
+    })
+    .join("");
+
+  return `<button type="button" class="rr-trigger" data-rr-open="${dialogId}">Request re-review</button>
+<dialog id="${dialogId}" class="rr-dialog rr-dialog-wide" data-rr-dialog data-pr-id="${escapeHtml(pr.id)}">
+  <form class="rr-form" data-rr-form data-rr-mode="commits">
+    <div class="rr-head">Request re-review <span class="mono muted">#${pr.bitbucketId}</span></div>
+    <div class="caps muted">From which commit to the latest</div>
+    <div class="rr-list rr-commits">${commitOptions}</div>
+    <div class="rr-link-row"><input class="rr-link mono" type="text" readonly data-rr-link value="${escapeHtml(newestFirst[0]!.linkToHead)}" aria-label="Bitbucket link to the selected commits"><button type="button" class="rr-cancel" data-rr-copy>Copy link</button></div>
+    <div class="caps muted">Who should look at them</div>
+    <label class="rr-option rr-all"><input type="checkbox" data-rr-all>Select all</label>
+    <div class="rr-list">${reviewerOptions(pr)}</div>
+    <div class="rr-error small" data-rr-error hidden>Select at least one reviewer.</div>
+    <div class="rr-actions">
+      <button type="button" class="rr-cancel" data-rr-cancel>Cancel</button>
+      <button type="submit" class="rr-submit" data-rr-submit-label>Request review of 1 commit</button>
+    </div>
+  </form>
+</dialog>`;
+}
+
+function requestReReviewControl(pr: BoardPullRequest, now: Date): string {
+  if (pr.commits.length > 0) return requestCommitReviewControl(pr, now);
+
   const dialogId = `rr-${pr.id}`;
   const options = pr.reviewers
     .map(
@@ -96,8 +149,15 @@ function requestReReviewControl(pr: BoardPullRequest): string {
 </dialog>`;
 }
 
-function markReReviewedControl(pr: BoardPullRequest): string {
-  return `<button type="button" class="rr-trigger" data-mark-re-reviewed data-pr-id="${escapeHtml(pr.id)}">I re-reviewed it</button>`;
+function markReReviewedControl(pr: BoardPullRequest, reviewer: BoardReviewer): string {
+  const label =
+    reviewer.pendingCommitCount > 0
+      ? `Mark ${plural(reviewer.pendingCommitCount, "commit")} reviewed`
+      : "I re-reviewed it";
+  const open = reviewer.pendingCommitsLink
+    ? `<a class="rr-trigger" href="${escapeHtml(reviewer.pendingCommitsLink)}" rel="noreferrer noopener" target="_blank">Open ${reviewer.pendingCommitCount === 1 ? "commit" : "commits"}</a>`
+    : "";
+  return `${open}<button type="button" class="rr-trigger" data-mark-re-reviewed data-pr-id="${escapeHtml(pr.id)}">${label}</button>`;
 }
 
 function aiReviewBadge(pr: BoardPullRequest): string {
@@ -158,6 +218,7 @@ interface PrRowOptions {
   adminControls?: boolean;
   viewerUserId?: string | null;
   hurrierId?: string | null;
+  now?: Date;
 }
 
 function prRow(pr: BoardPullRequest, options: PrRowOptions = {}): string {
@@ -178,7 +239,10 @@ function prRow(pr: BoardPullRequest, options: PrRowOptions = {}): string {
   const viewerReviewer = viewerUserId
     ? pr.reviewers.find((reviewer) => reviewer.userId === viewerUserId)
     : undefined;
-  const showMarkReReviewed = viewerReviewer?.manualReReviewPending === true;
+  const showMarkReReviewed =
+    viewerReviewer !== undefined &&
+    (viewerReviewer.manualReReviewPending || viewerReviewer.pendingCommitCount > 0);
+  const now = options.now ?? new Date();
 
   return `<div class="row row-${token}${hurryRowClasses(pr)}"${hurryRowStyle(pr)}>
   <div class="row-main">
@@ -190,9 +254,9 @@ function prRow(pr: BoardPullRequest, options: PrRowOptions = {}): string {
   <div class="wait-cell">
     <span class="mono age age-${token}">${pr.state === "READY_TO_MERGE" ? "ready" : escapeHtml(formatAge(pr.ageMs))}</span>
     <span class="wait-note">${escapeHtml(waiting)}</span>
-    ${authorControls && pr.reviewers.length > 0 ? requestReReviewControl(pr) : ""}
+    ${authorControls && pr.reviewers.length > 0 ? requestReReviewControl(pr, now) : ""}
     ${(authorControls || options.adminControls) && canRequestAiReview(pr) ? aiReviewControl(pr) : ""}
-    ${showMarkReReviewed ? markReReviewedControl(pr) : ""}
+    ${showMarkReReviewed ? markReReviewedControl(pr, viewerReviewer!) : ""}
     ${hurryControl(pr, options.hurrierId ?? null)}
   </div>
 </div>`;
@@ -262,6 +326,17 @@ function authControls(viewer: Viewer | null): string {
       : `<span class="whoami" title="Signed in with Slack">${label}<span class="badge badge-wait">Unlinked</span></span>`;
 
   return `${identity}<form class="signout-form" method="post" action="/auth/logout?returnTo=%2Fdashboard"><button type="submit" class="signout">Sign out</button></form>`;
+}
+
+function linkReviewBox(viewer: Viewer | null): string {
+  if (viewer === null || viewer.userId === null) return "";
+
+  return `<form class="link-box" data-link-form>
+  <span class="caps muted">Reviewed from a link?</span>
+  <input class="link-input mono" type="url" name="link" required placeholder="Paste a Bitbucket commit or PR diff link" aria-label="Bitbucket commit or pull request diff link">
+  <button type="submit" class="rr-trigger">Mark reviewed</button>
+  <span class="small link-result" data-link-result hidden></span>
+</form>`;
 }
 
 function unlinkedNotice(viewer: Viewer | null): string {
@@ -396,6 +471,7 @@ export function renderPersonBoard(
               adminControls: isLinkedAdmin(viewer),
               viewerUserId: viewerUserIdForRow,
               hurrierId: viewer?.userId ?? null,
+              now: board.generatedAt,
             })
           )
           .join("")
@@ -525,6 +601,7 @@ function layout(input: LayoutInput): string {
 ${input.tabs}
 ${input.picker}
 ${unlinkedNotice(input.viewer)}
+${linkReviewBox(input.viewer)}
 <main>${input.body}</main>
 <footer class="foot mono muted">Updated ${escapeHtml(formatTimestamp(input.generatedAt))} · read-only</footer>
 <script>
@@ -575,6 +652,26 @@ ${unlinkedNotice(input.viewer)}
       return;
     }
 
+    var copyBtn = event.target.closest("[data-rr-copy]");
+    if (copyBtn) {
+      var linkInput = copyBtn.closest("form").querySelector("[data-rr-link]");
+      var done = function () { copyBtn.textContent = "Copied"; setTimeout(function () { copyBtn.textContent = "Copy link"; }, 1500); };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(linkInput.value).then(done, function () { linkInput.select(); document.execCommand("copy"); done(); });
+      } else {
+        linkInput.select();
+        document.execCommand("copy");
+        done();
+      }
+      return;
+    }
+
+    var pickBtn = event.target.closest("[data-link-pick]");
+    if (pickBtn) {
+      submitLink(pickBtn.closest("form"), pickBtn.getAttribute("data-link-pick"));
+      return;
+    }
+
     var markBtn = event.target.closest("[data-mark-re-reviewed]");
     if (markBtn) {
       markBtn.disabled = true;
@@ -605,7 +702,68 @@ ${unlinkedNotice(input.viewer)}
     }
   });
 
+  function submitLink(form, pullRequestId) {
+    var result = form.querySelector("[data-link-result]");
+    var input = form.querySelector('input[name="link"]');
+    result.hidden = false;
+    result.className = "small link-result";
+    result.textContent = "Checking…";
+    fetch("/dashboard/mark-reviewed-by-link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ link: input.value, pullRequestId: pullRequestId || undefined }),
+    })
+      .then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (body) {
+          if (response.ok) {
+            result.className = "small link-result link-ok";
+            result.textContent = "Marked " + body.reviewed + " commit" + (body.reviewed === 1 ? "" : "s") + " on #" + body.bitbucketId + " as reviewed" + (body.remaining > 0 ? " · " + body.remaining + " still requested from you" : "") + ".";
+            input.value = "";
+            setTimeout(function () { window.location.reload(); }, 1500);
+            return;
+          }
+          result.className = "small link-result link-error";
+          result.textContent = body.error || "Could not mark that link.";
+          if (response.status === 409 && body.candidates) {
+            body.candidates.forEach(function (candidate) {
+              var choice = document.createElement("button");
+              choice.type = "button";
+              choice.className = "rr-trigger";
+              choice.setAttribute("data-link-pick", candidate.id);
+              choice.textContent = "#" + candidate.bitbucketId + " " + candidate.title;
+              result.appendChild(document.createTextNode(" "));
+              result.appendChild(choice);
+            });
+          }
+        });
+      })
+      .catch(function () {
+        result.className = "small link-result link-error";
+        result.textContent = "Could not reach the tracker. Try again.";
+      });
+  }
+
+  function syncCommitPicker(form) {
+    var picked = form.querySelector('input[name="fromHash"]:checked');
+    if (!picked) return;
+    form.querySelector("[data-rr-link]").value = picked.getAttribute("data-link");
+    var count = Number(picked.getAttribute("data-count"));
+    form.querySelector("[data-rr-submit-label]").textContent = "Request review of " + count + " commit" + (count === 1 ? "" : "s");
+    var reached = false;
+    form.querySelectorAll(".rr-commit").forEach(function (row) {
+      var radio = row.querySelector("input");
+      row.classList.toggle("rr-commit-on", !reached);
+      if (radio === picked) reached = true;
+    });
+  }
+
+  document.querySelectorAll('[data-rr-mode="commits"]').forEach(syncCommitPicker);
+
   document.addEventListener("change", function (event) {
+    if (event.target.matches('input[name="fromHash"]')) {
+      syncCommitPicker(event.target.closest("form"));
+      return;
+    }
     if (!event.target.matches("[data-rr-all]")) return;
     var dialog = event.target.closest("dialog");
     if (!dialog) return;
@@ -614,6 +772,13 @@ ${unlinkedNotice(input.viewer)}
   });
 
   document.addEventListener("submit", function (event) {
+    var linkForm = event.target.closest("[data-link-form]");
+    if (linkForm) {
+      event.preventDefault();
+      submitLink(linkForm, null);
+      return;
+    }
+
     var form = event.target.closest("[data-rr-form]");
     if (!form) return;
     event.preventDefault();
@@ -630,10 +795,14 @@ ${unlinkedNotice(input.viewer)}
     }
     errorEl.hidden = true;
 
-    fetch("/dashboard/pr/" + dialog.getAttribute("data-pr-id") + "/request-re-review", {
+    var picked = form.querySelector('input[name="fromHash"]:checked');
+    var endpoint = picked ? "/request-commit-review" : "/request-re-review";
+    var payload = picked ? { reviewerIds: ids, fromHash: picked.value } : { reviewerIds: ids };
+
+    fetch("/dashboard/pr/" + dialog.getAttribute("data-pr-id") + endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reviewerIds: ids }),
+      body: JSON.stringify(payload),
     })
       .then(function (response) {
         if (!response.ok) throw new Error("request failed");

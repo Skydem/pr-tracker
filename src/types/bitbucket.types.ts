@@ -100,3 +100,14 @@ export type BitbucketEventType =
   | "pullrequest:comment_created"
   | "pullrequest:fulfilled"
   | "pullrequest:rejected";
+
+export interface BitbucketCommit {
+  hash: string;
+  message: string;
+  date: string;
+  author: {
+    raw: string;
+    user?: BitbucketUser;
+  };
+  parents: { hash: string }[];
+}

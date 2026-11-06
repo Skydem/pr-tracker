@@ -6,6 +6,15 @@ import type { HurryTarget } from "./dashboard.service.js";
 export type AiReviewOutcome = { ok: true } | { ok: false; error: string };
 
 const AI_REVIEW_ERROR_EXCERPT_CHARS = 300;
+const COMMIT_LIST_LIMIT = 8;
+const COMMIT_SUMMARY_CHARS = 90;
+
+export const MARK_COMMITS_REVIEWED_ACTION = "mark_commits_reviewed";
+
+export interface SlackCommitLine {
+  hash: string;
+  message: string;
+}
 
 export class SlackService {
   private app: App | null = null;
@@ -361,6 +370,114 @@ export class SlackService {
 
     return { blocks: blocks as unknown as KnownBlock[], text };
   }
+
+  buildCommitReviewRequestedMessage(
+    pr: PRWithReviewers,
+    requesterName: string,
+    commits: SlackCommitLine[],
+    link: string,
+    pendingTotal: number
+  ): { blocks: KnownBlock[]; text: string } {
+    const count = commits.length;
+    const noun = count === 1 ? "commit" : "commits";
+    const text = `${requesterName} asked you to review ${count} ${noun} on "${pr.title}"`;
+    const listed = commits
+      .slice(-COMMIT_LIST_LIMIT)
+      .map((commit) => `\u2022 \`${commit.hash.slice(0, 7)}\` ${escapeMrkdwn(truncate(firstLineOf(commit.message), COMMIT_SUMMARY_CHARS))}`);
+    const hidden = count - listed.length;
+    const commitList = [...(hidden > 0 ? [`_\u2026and ${hidden} older_`] : []), ...listed].join("\n");
+    const totalNote =
+      pendingTotal > count ? ` \u2022 ${pendingTotal} commits waiting on you in total` : "";
+
+    const blocks = [
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*Review ${count} new ${noun}*\n<${pr.url}|${escapeMrkdwn(pr.title)}>`,
+        },
+      },
+      {
+        type: "section",
+        text: { type: "mrkdwn", text: commitList },
+      },
+      {
+        type: "context",
+        elements: [
+          {
+            type: "mrkdwn",
+            text: `${requesterName} asked you to review these${totalNote} \u2022 ${pr.workspaceSlug}/${pr.repositorySlug}`,
+          },
+        ],
+      },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            text: { type: "plain_text", text: count === 1 ? "Open commit" : "Open commits" },
+            url: link,
+            action_id: "view_pr_commits",
+          },
+          {
+            type: "button",
+            text: { type: "plain_text", text: "Mark reviewed" },
+            style: "primary",
+            value: pr.id,
+            action_id: MARK_COMMITS_REVIEWED_ACTION,
+          },
+        ],
+      },
+    ];
+
+    return { blocks: blocks as unknown as KnownBlock[], text };
+  }
+
+  buildCommitsReviewedMessage(
+    pr: PRWithReviewers,
+    reviewerName: string,
+    reviewed: number,
+    remaining: number
+  ): { blocks: KnownBlock[]; text: string } {
+    const noun = reviewed === 1 ? "commit" : "commits";
+    const text = `${reviewerName} reviewed ${reviewed} ${noun} on "${pr.title}"`;
+    const status =
+      remaining === 0
+        ? "Nothing you asked them to review is left"
+        : `${remaining} requested commit${remaining === 1 ? "" : "s"} still to go`;
+    const blocks = [
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*${reviewed} ${noun} reviewed*\n<${pr.url}|${escapeMrkdwn(pr.title)}>`,
+        },
+      },
+      {
+        type: "context",
+        elements: [
+          {
+            type: "mrkdwn",
+            text: `${reviewerName} \u2022 ${status} \u2022 ${pr.workspaceSlug}/${pr.repositorySlug}`,
+          },
+        ],
+      },
+    ];
+
+    return { blocks: blocks as unknown as KnownBlock[], text };
+  }
 }
 
 export const slackService = new SlackService();
+
+function firstLineOf(message: string): string {
+  return message.split("\n")[0]!.trim();
+}
+
+function truncate(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}\u2026` : value;
+}
+
+function escapeMrkdwn(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}

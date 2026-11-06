@@ -160,5 +160,24 @@ main { padding: 22px 24px 8px; max-width: 1680px; }
 .rr-cancel:hover { color: var(--ink); }
 .rr-submit { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); background: var(--ink); font-family: inherit; font-size: 13px; font-weight: 600; color: var(--bg); cursor: pointer; }
 .rr-submit:hover { opacity: 0.9; }
+a.rr-trigger { display: inline-block; text-decoration: none; }
+.rr-dialog-wide { width: min(620px, calc(100vw - 48px)); text-align: left; }
+.rr-commits { max-height: 300px; gap: 0; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
+.rr-commit { display: flex; align-items: flex-start; gap: 10px; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+.rr-commit input { margin-top: 3px; accent-color: var(--rere); }
+.rr-commit-on { background: var(--rere-bg); }
+.rr-commit-body { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.rr-commit-line { display: flex; gap: 8px; font-size: 13px; color: var(--ink); }
+.rr-commit-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rr-link-row { display: flex; gap: 8px; }
+.rr-link { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink-2); font-size: 12px; }
+.chip-count { margin-left: -2px; padding: 0 5px; border-radius: 999px; background: var(--panel); color: var(--ink-2); font-size: 10px; font-weight: 600; line-height: 16px; }
+.chip-count-rere { background: var(--rere); color: var(--on-accent); }
+.link-box { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 24px; border-bottom: 1px solid var(--line); }
+.link-input { flex: 1; min-width: 240px; max-width: 560px; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink); font-size: 12px; }
+.link-box .rr-trigger { margin-top: 0; }
+.link-result { color: var(--ink-2); }
+.link-ok { color: var(--ok); }
+.link-error { color: var(--stop); }
 .foot { padding: 18px 24px 26px; font-size: 12px; }
 `;

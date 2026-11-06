@@ -7,6 +7,7 @@ import { registerHelpCommand } from "./help.command.js";
 import { registerAdminCommand } from "./admin.command.js";
 import { registerMuteNotificationsCommand } from "./mute-notifications.command.js";
 import { registerSubscribeCommand } from "./subscribe.command.js";
+import { registerReviewedCommand } from "./reviewed.command.js";
 
 export function registerAllCommands(app: App): void {
   registerAdminCommand(app);
@@ -17,4 +18,5 @@ export function registerAllCommands(app: App): void {
   registerNudgeCommand(app);
   registerMuteNotificationsCommand(app);
   registerSubscribeCommand(app);
+  registerReviewedCommand(app);
 }

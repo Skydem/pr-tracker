@@ -51,6 +51,14 @@ export function describeActivity(
       return actorIsAuthor
         ? `${actorName} hurried the reviewers on their PR`
         : `${actorName} hurried the reviewers on ${authorName}'s PR`;
+    case "PR_COMMIT_REVIEW_REQUESTED":
+      return actorIsAuthor
+        ? `${authorName} asked to review new commits on their own PR`
+        : `${authorName} asked ${actorName} to review new commits`;
+    case "PR_COMMITS_REVIEWED":
+      return actorIsAuthor
+        ? `${actorName} reviewed commits on their own PR`
+        : `${actorName} reviewed new commits on ${authorName}'s PR`;
   }
 }
 
@@ -70,6 +78,8 @@ export const ACTIVITY_EVENT_TOKENS: Record<EventType, string> = {
   PR_AI_REVIEW_FAILED: "stop",
   PR_HURRIED: "stop",
   PR_REVIEWERS_HURRIED: "wait",
+  PR_COMMIT_REVIEW_REQUESTED: "rere",
+  PR_COMMITS_REVIEWED: "ok",
 };
 
 export function clampLimit(raw: unknown, fallback = 10, max = 100): number {

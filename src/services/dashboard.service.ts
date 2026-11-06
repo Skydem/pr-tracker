@@ -1,4 +1,4 @@
-import type { AiReviewStatus, EventType, Prisma } from "@prisma/client";
+import type { AiReviewStatus, CommitReviewMarkStatus, EventType, Prisma } from "@prisma/client";
 import { prisma } from "../db/client.js";
 import { config } from "../config/env.js";
 import { aiReviewService } from "./ai-review.service.js";
@@ -14,12 +14,35 @@ import {
   type ReviewerState,
 } from "../utils/review-state.js";
 import { describeActivity } from "../utils/activity.js";
+import {
+  authorName,
+  firstLine,
+  linkForCommitSpan,
+  repoRefOf,
+} from "../utils/commit-links.js";
+import {
+  newCommitsSinceReview,
+  pendingCommitsFor,
+  pendingCommitsSince,
+} from "../utils/commit-review.js";
 
 export interface BoardReviewer {
   userId: string;
   displayName: string;
   state: ReviewerState;
   manualReReviewPending: boolean;
+  pendingCommitCount: number;
+  pendingCommitsLink: string | null;
+  newCommitCount: number;
+}
+
+export interface BoardCommit {
+  hash: string;
+  shortHash: string;
+  summary: string;
+  authorName: string;
+  firstSeenAt: Date;
+  linkToHead: string;
 }
 
 export interface BoardAiReview {
@@ -56,6 +79,7 @@ export interface BoardPullRequest {
   stale: boolean;
   ageMs: number;
   reviewers: BoardReviewer[];
+  commits: BoardCommit[];
   waitingOn: string[];
   aiReview: BoardAiReview | null;
   aiReviewEligible: boolean;
@@ -125,6 +149,22 @@ const BOARD_PR_INCLUDE = {
   events: {
     select: { eventType: true, actorId: true, createdAt: true },
   },
+  commits: {
+    where: { removedAt: null },
+    orderBy: { position: "asc" },
+    select: {
+      hash: true,
+      parentHash: true,
+      message: true,
+      authorRaw: true,
+      patchKey: true,
+      position: true,
+      firstSeenAt: true,
+    },
+  },
+  commitReviewMarks: {
+    select: { reviewerId: true, patchKey: true, status: true, requestedAt: true },
+  },
   aiReview: {
     select: {
       status: true,
@@ -134,6 +174,16 @@ const BOARD_PR_INCLUDE = {
     },
   },
 } satisfies Prisma.PullRequestInclude;
+
+interface StoredBoardCommit {
+  hash: string;
+  parentHash: string | null;
+  message: string;
+  authorRaw: string;
+  patchKey: string;
+  position: number;
+  firstSeenAt: Date;
+}
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -294,6 +344,13 @@ export class DashboardService {
       author: { id: string; displayName: string };
       reviewers: { userId: string; status: ReviewerState | string; user: { id: string; displayName: string } }[];
       events: ReviewEvent[];
+      commits: StoredBoardCommit[];
+      commitReviewMarks: {
+        reviewerId: string;
+        patchKey: string;
+        status: CommitReviewMarkStatus;
+        requestedAt: Date | null;
+      }[];
       aiReview: {
         status: AiReviewStatus;
         error: string | null;
@@ -304,15 +361,21 @@ export class DashboardService {
     now: Date,
     staleDays: number
   ): BoardPullRequest {
+    const repo = repoRefOf(record);
+    const head = record.commits[record.commits.length - 1];
+
     const reviewersWithSince = record.reviewers.map((reviewer) => {
       const status = reviewer.status as "PENDING" | "APPROVED" | "CHANGES_REQUESTED";
-      const state = deriveReviewerState(status, reviewer.user.id, record.events);
+      const pendingSince = pendingCommitsSince(reviewer.user.id, record.commits, record.commitReviewMarks);
+      const state = deriveReviewerState(status, reviewer.user.id, record.events, pendingSince);
       const since = deriveReviewerStateSince(
         record.createdAt,
         status,
         reviewer.user.id,
-        record.events
+        record.events,
+        pendingSince
       );
+      const pending = pendingCommitsFor(reviewer.user.id, record.commits, record.commitReviewMarks);
 
       return {
         userId: reviewer.user.id,
@@ -320,6 +383,17 @@ export class DashboardService {
         state,
         since,
         manualReReviewPending: reviewer.status === "PENDING" && state === "AWAITING_RE_REVIEW",
+        pendingCommitCount: pending.length,
+        pendingCommitsLink:
+          pending.length > 0
+            ? linkForCommitSpan(repo, record.bitbucketId, pending[0]!, pending[pending.length - 1]!)
+            : null,
+        newCommitCount: newCommitsSinceReview(
+          reviewer.user.id,
+          record.commits,
+          record.commitReviewMarks,
+          record.events
+        ).length,
       };
     });
 
@@ -346,6 +420,16 @@ export class DashboardService {
         state !== "READY_TO_MERGE" && isStale(stateSince, now, staleDays),
       ageMs: now.getTime() - stateSince.getTime(),
       reviewers,
+      commits: head
+        ? record.commits.map((commit) => ({
+            hash: commit.hash,
+            shortHash: commit.hash.slice(0, 7),
+            summary: firstLine(commit.message),
+            authorName: authorName(commit.authorRaw),
+            firstSeenAt: commit.firstSeenAt,
+            linkToHead: linkForCommitSpan(repo, record.bitbucketId, commit, head),
+          }))
+        : [],
       waitingOn: this.waitingOn(state, reviewers, record.author.displayName),
       aiReview: record.aiReview
         ? {

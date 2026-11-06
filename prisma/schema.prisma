@@ -22,6 +22,8 @@ model User {
   reviews     PRReviewer[]
   events      PREvent[]
   aiReviewRequests AiReview[]
+  commitReviewMarks     CommitReviewMark[] @relation("MarkReviewer")
+  commitReviewRequests  CommitReviewMark[] @relation("MarkRequester")
 }
 
 model PullRequest {
@@ -44,6 +46,8 @@ model PullRequest {
   reviewers PRReviewer[]
   events    PREvent[]
   aiReview  AiReview?
+  commits   PRCommit[]
+  commitReviewMarks CommitReviewMark[]
 
   @@unique([bitbucketId, repositorySlug, workspaceSlug])
 }
@@ -69,6 +73,46 @@ model PREvent {
   actor         User        @relation(fields: [actorId], references: [id])
   payload       Json?
   createdAt     DateTime    @default(now())
+}
+
+model PRCommit {
+  id            String      @id @default(uuid())
+  pullRequestId String
+  pullRequest   PullRequest @relation(fields: [pullRequestId], references: [id], onDelete: Cascade)
+  hash          String
+  parentHash    String?
+  message       String
+  authorRaw     String
+  authoredAt    DateTime
+  patchKey      String
+  position      Int
+  firstSeenAt   DateTime
+  removedAt     DateTime?
+
+  @@unique([pullRequestId, hash])
+  @@index([hash])
+  @@index([pullRequestId, patchKey])
+}
+
+model CommitReviewMark {
+  id            String                 @id @default(uuid())
+  pullRequestId String
+  pullRequest   PullRequest            @relation(fields: [pullRequestId], references: [id], onDelete: Cascade)
+  reviewerId    String
+  reviewer      User                   @relation("MarkReviewer", fields: [reviewerId], references: [id])
+  patchKey      String
+  status        CommitReviewMarkStatus
+  requestedById String?
+  requestedBy   User?                  @relation("MarkRequester", fields: [requestedById], references: [id])
+  requestedAt   DateTime?
+  reviewedAt    DateTime?
+
+  @@unique([pullRequestId, reviewerId, patchKey])
+}
+
+enum CommitReviewMarkStatus {
+  REQUESTED
+  REVIEWED
 }
 
 model AiReview {
@@ -123,5 +167,7 @@ enum EventType {
   PR_AI_REVIEW_FAILED
   PR_HURRIED
   PR_REVIEWERS_HURRIED
+  PR_COMMIT_REVIEW_REQUESTED
+  PR_COMMITS_REVIEWED
 }
 

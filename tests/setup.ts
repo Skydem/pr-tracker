@@ -40,6 +40,18 @@ vi.mock("../src/db/client.js", () => ({
       findMany: vi.fn(),
       create: vi.fn(),
     },
+    pRCommit: {
+      findMany: vi.fn().mockResolvedValue([]),
+      create: vi.fn(),
+      createMany: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
+    },
+    commitReviewMark: {
+      findMany: vi.fn().mockResolvedValue([]),
+      upsert: vi.fn(),
+      updateMany: vi.fn(),
+    },
     aiReview: {
       findUnique: vi.fn(),
       findMany: vi.fn(),
@@ -49,6 +61,18 @@ vi.mock("../src/db/client.js", () => ({
     },
     $connect: vi.fn(),
     $disconnect: vi.fn(),
+  },
+}));
+
+vi.mock("../src/services/bitbucket-api.service.js", () => ({
+  bitbucketApiService: {
+    hasCredentials: vi.fn().mockReturnValue(false),
+    isConfigured: vi.fn().mockReturnValue(false),
+    getPullRequests: vi.fn(),
+    getPullRequest: vi.fn(),
+    getLatestCommit: vi.fn(),
+    getPullRequestCommits: vi.fn().mockResolvedValue([]),
+    getCommit: vi.fn().mockResolvedValue(null),
   },
 }));
 

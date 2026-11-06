@@ -1,5 +1,5 @@
 import { config } from "../config/env.js";
-import type { BitbucketPullRequest } from "../types/bitbucket.types.js";
+import type { BitbucketCommit, BitbucketPullRequest } from "../types/bitbucket.types.js";
 
 interface BitbucketPaginatedResponse<T> {
   values: T[];
@@ -14,6 +14,10 @@ class BitbucketApiService {
   private getAuthHeader(): string {
     const credentials = `${config.bitbucket.email}:${config.bitbucket.apiToken}`;
     return `Basic ${Buffer.from(credentials).toString("base64")}`;
+  }
+
+  hasCredentials(): boolean {
+    return !!(config.bitbucket.email && config.bitbucket.apiToken);
   }
 
   isConfigured(): boolean {
@@ -106,6 +110,50 @@ class BitbucketApiService {
     if (!latest) return null;
 
     return { hash: latest.hash, date: new Date(latest.date) };
+  }
+
+  async getPullRequestCommits(
+    workspace: string,
+    repoSlug: string,
+    prId: number
+  ): Promise<BitbucketCommit[]> {
+    const commits: BitbucketCommit[] = [];
+    let url: string | null =
+      `${this.baseUrl}/repositories/${workspace}/${repoSlug}/pullrequests/${prId}/commits?pagelen=50`;
+
+    while (url) {
+      const data: BitbucketPaginatedResponse<BitbucketCommit> = await this.getJson(url);
+      commits.push(...data.values);
+      url = data.next ?? null;
+    }
+
+    return commits;
+  }
+
+  async getCommit(workspace: string, repoSlug: string, hash: string): Promise<BitbucketCommit | null> {
+    const url = `${this.baseUrl}/repositories/${workspace}/${repoSlug}/commit/${hash}`;
+    const response = await fetch(url, {
+      headers: { Authorization: this.getAuthHeader(), Accept: "application/json" },
+    });
+
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new Error(`Bitbucket API error: ${response.status} ${response.statusText}`);
+    }
+
+    return (await response.json()) as BitbucketCommit;
+  }
+
+  private async getJson<T>(url: string): Promise<T> {
+    const response = await fetch(url, {
+      headers: { Authorization: this.getAuthHeader(), Accept: "application/json" },
+    });
+
+    if (!response.ok) {
+      throw new Error(`Bitbucket API error: ${response.status} ${response.statusText}`);
+    }
+
+    return (await response.json()) as T;
   }
 }
 

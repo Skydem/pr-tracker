@@ -45,9 +45,10 @@ const PR_STATE_ORDER: PRHeadlineState[] = [
 export function deriveReviewerState(
   status: ReviewStatus,
   userId: string,
-  events: ReviewEvent[]
+  events: ReviewEvent[],
+  pendingCommitsSince: Date | null = null
 ): ReviewerState {
-  return resolveReviewerVerdict(new Date(0), status, userId, events).state;
+  return resolveReviewerVerdict(new Date(0), status, userId, events, pendingCommitsSince).state;
 }
 
 /**
@@ -62,18 +63,25 @@ export function deriveReviewerStateSince(
   prCreatedAt: Date,
   status: ReviewStatus,
   userId: string,
-  events: ReviewEvent[]
+  events: ReviewEvent[],
+  pendingCommitsSince: Date | null = null
 ): Date {
-  return resolveReviewerVerdict(prCreatedAt, status, userId, events).since;
+  return resolveReviewerVerdict(prCreatedAt, status, userId, events, pendingCommitsSince).since;
 }
 
 function resolveReviewerVerdict(
   prCreatedAt: Date,
   status: ReviewStatus,
   userId: string,
-  events: ReviewEvent[]
+  events: ReviewEvent[],
+  pendingCommitsSince: Date | null
 ): { state: ReviewerState; since: Date } {
   const lastVerdict = lastVerdictBy(userId, events);
+  const hasReviewedBefore = lastVerdict !== null || status !== "PENDING";
+
+  if (pendingCommitsSince !== null && hasReviewedBefore) {
+    return { state: "AWAITING_RE_REVIEW", since: pendingCommitsSince };
+  }
 
   if (lastVerdict === null) {
     if (status === "CHANGES_REQUESTED") return { state: "CHANGES_REQUESTED", since: prCreatedAt };

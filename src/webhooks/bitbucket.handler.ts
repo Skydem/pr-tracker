@@ -6,6 +6,7 @@ import { prService } from "../services/pr.service.js";
 import { userService } from "../services/user.service.js";
 import { notificationService } from "../services/notification.service.js";
 import { commentDebouncer } from "../services/comment-debouncer.service.js";
+import { commitService } from "../services/commit.service.js";
 import type {
   BitbucketWebhookPayload,
   BitbucketApprovalPayload,
@@ -110,6 +111,7 @@ async function handlePRCreated(payload: BitbucketWebhookPayload): Promise<void> 
   );
 
   const pr = await prService.createOrUpdatePR(payload.pullrequest, workspaceSlug);
+  await commitService.syncCommitsSafely(pr.id);
 
   await prService.logEvent(pr.id, "PR_CREATED", payload.actor.uuid, {
     title: payload.pullrequest.title,
@@ -123,6 +125,7 @@ async function handlePRUpdated(payload: BitbucketWebhookPayload): Promise<void> 
   const workspaceSlug = payload.repository.workspace.slug;
 
   const pr = await prService.createOrUpdatePR(payload.pullrequest, workspaceSlug);
+  await commitService.syncCommitsSafely(pr.id);
 
   await prService.logEvent(pr.id, "PR_UPDATED", payload.actor.uuid);
 
@@ -161,6 +164,8 @@ async function handleApprovalForPR(
     "APPROVED"
   );
 
+  await resolvePendingCommits(pr.id, payload.approval.user.uuid);
+
   await prService.logEvent(pr.id, "PR_APPROVED", payload.actor.uuid, {
     approver: payload.approval.user.display_name,
   });
@@ -190,6 +195,8 @@ async function handleChangesRequested(
     "CHANGES_REQUESTED"
   );
 
+  await resolvePendingCommits(pr.id, payload.changes_request.user.uuid);
+
   await prService.logEvent(pr.id, "PR_CHANGES_REQUESTED", payload.actor.uuid, {
     reviewer: payload.changes_request.user.display_name,
   });
@@ -199,6 +206,12 @@ async function handleChangesRequested(
     updatedPR,
     payload.changes_request.user.display_name
   );
+}
+
+async function resolvePendingCommits(pullRequestId: string, reviewerUuid: string): Promise<void> {
+  const reviewer = await userService.getUserByBitbucketUuid(reviewerUuid);
+  if (!reviewer) return;
+  await commitService.resolvePendingOnVerdict(pullRequestId, reviewer.id);
 }
 
 async function handleCommentCreated(payload: BitbucketCommentPayload): Promise<void> {

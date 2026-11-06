@@ -14,7 +14,7 @@ features:
   slash_commands:
     - command: /pr
       description: PR Tracker commands - check status, reviews, and manage PRs
-      usage_hint: "[status|my-reviews|my-prs|nudge|mute|unmute|help]"
+      usage_hint: "[status|my-reviews|my-prs|nudge|reviewed|mute|unmute|help]"
       should_escape: false
 
 oauth_config:
@@ -26,6 +26,8 @@ oauth_config:
       - users:read.email
 
 settings:
+  interactivity:
+    is_enabled: true
   socket_mode_enabled: true
   org_deploy_enabled: false
   token_rotation_enabled: false

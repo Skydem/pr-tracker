@@ -1,0 +1,429 @@
+import type { PRCommit, PullRequest } from "@prisma/client";
+import { prisma } from "../db/client.js";
+import { bitbucketApiService } from "./bitbucket-api.service.js";
+import {
+  branchMatchesIssueKey,
+  commitsInRange,
+  extractIssueKey,
+  hashMatches,
+  isSameRepo,
+  linkForCommitSpan,
+  parseCommitLink,
+  patchKeys,
+  repoRefOf,
+  type ParsedCommitLink,
+  type RepoRef,
+} from "../utils/commit-links.js";
+
+export interface LinkCandidate {
+  id: string;
+  bitbucketId: number;
+  title: string;
+  repositorySlug: string;
+}
+
+export type CommitLinkResolution =
+  | { ok: true; pullRequest: PullRequest; commits: PRCommit[] }
+  | { ok: false; reason: "INVALID_LINK" | "PR_NOT_FOUND" | "COMMITS_NOT_FOUND" }
+  | { ok: false; reason: "AMBIGUOUS"; candidates: LinkCandidate[] };
+
+export type RequestCommitReviewResult =
+  | { ok: true; requestedIds: string[]; commits: PRCommit[]; link: string }
+  | { ok: false; reason: "NOT_FOUND" | "NOT_AUTHOR" | "NO_REVIEWERS_SELECTED" | "COMMIT_NOT_FOUND" };
+
+export type MarkCommitsReviewedResult =
+  | { ok: true; reviewed: number; remaining: number }
+  | { ok: false; reason: "NOT_FOUND" | "NOT_REVIEWER" | "NOTHING_TO_MARK" };
+
+export type MarkFromLinkResult =
+  | { ok: true; pullRequest: PullRequest; reviewed: number; remaining: number }
+  | Exclude<CommitLinkResolution, { ok: true }>
+  | { ok: false; reason: "NOT_REVIEWER" | "NOTHING_TO_MARK" | "NOT_FOUND" };
+
+type MarkScope = { patchKeys: string[] } | "ALL_PENDING";
+
+const EVENT_HASH_LIMIT = 50;
+
+export class CommitService {
+  async syncCommits(pullRequestId: string, now: Date = new Date()): Promise<number> {
+    if (!bitbucketApiService.hasCredentials()) return 0;
+
+    const pr = await prisma.pullRequest.findUnique({ where: { id: pullRequestId } });
+    if (!pr) return 0;
+
+    const repo = repoRefOf(pr);
+    const remote = (
+      await bitbucketApiService.getPullRequestCommits(repo.workspace, repo.repo, pr.bitbucketId)
+    ).reverse();
+
+    const existing = await prisma.pRCommit.findMany({ where: { pullRequestId } });
+    const isInitialSync = existing.length === 0;
+    const keys = patchKeys(remote.map((commit) => ({ message: commit.message, authorRaw: commit.author.raw })));
+    const existingByHash = new Map(existing.map((commit) => [commit.hash, commit]));
+    const firstSeenByKey = new Map<string, Date>();
+
+    for (const commit of existing) {
+      const known = firstSeenByKey.get(commit.patchKey);
+      if (!known || commit.firstSeenAt < known) firstSeenByKey.set(commit.patchKey, commit.firstSeenAt);
+    }
+
+    const toCreate: Omit<PRCommit, "id" | "removedAt">[] = [];
+
+    for (const [position, commit] of remote.entries()) {
+      const patchKey = keys[position]!;
+      const known = existingByHash.get(commit.hash);
+
+      if (known) {
+        if (known.position !== position || known.removedAt !== null || known.patchKey !== patchKey) {
+          await prisma.pRCommit.update({
+            where: { id: known.id },
+            data: { position, patchKey, removedAt: null },
+          });
+        }
+        continue;
+      }
+
+      const authoredAt = new Date(commit.date);
+      toCreate.push({
+        pullRequestId,
+        hash: commit.hash,
+        parentHash: commit.parents[0]?.hash ?? null,
+        message: commit.message,
+        authorRaw: commit.author.raw,
+        authoredAt,
+        patchKey,
+        position,
+        firstSeenAt:
+          firstSeenByKey.get(patchKey) ?? (isInitialSync && authoredAt < now ? authoredAt : now),
+      });
+    }
+
+    if (toCreate.length > 0) {
+      await prisma.pRCommit.createMany({ data: toCreate, skipDuplicates: true });
+    }
+
+    const remoteHashes = new Set(remote.map((commit) => commit.hash));
+    const removedIds = existing
+      .filter((commit) => commit.removedAt === null && !remoteHashes.has(commit.hash))
+      .map((commit) => commit.id);
+
+    if (removedIds.length > 0) {
+      await prisma.pRCommit.updateMany({ where: { id: { in: removedIds } }, data: { removedAt: now } });
+    }
+
+    return toCreate.length;
+  }
+
+  async syncCommitsSafely(pullRequestId: string): Promise<void> {
+    try {
+      await this.syncCommits(pullRequestId);
+    } catch (error) {
+      console.error(`[CommitService] Failed to sync commits for PR ${pullRequestId}:`, error);
+    }
+  }
+
+  async backfillOpenPullRequests(): Promise<{ synced: number; failed: number }> {
+    if (!bitbucketApiService.hasCredentials()) return { synced: 0, failed: 0 };
+
+    const missing = await prisma.pullRequest.findMany({
+      where: { state: "OPEN", commits: { none: {} } },
+      select: { id: true },
+    });
+
+    let synced = 0;
+    let failed = 0;
+
+    for (const pr of missing) {
+      try {
+        await this.syncCommits(pr.id);
+        synced += 1;
+      } catch (error) {
+        failed += 1;
+        console.error(`[CommitService] Backfill failed for PR ${pr.id}:`, error);
+      }
+    }
+
+    return { synced, failed };
+  }
+
+  async activeCommits(pullRequestId: string): Promise<PRCommit[]> {
+    return prisma.pRCommit.findMany({
+      where: { pullRequestId, removedAt: null },
+      orderBy: { position: "asc" },
+    });
+  }
+
+  async requestReview(
+    pullRequestId: string,
+    requesterId: string,
+    reviewerIds: string[],
+    fromHash: string,
+    now: Date = new Date()
+  ): Promise<RequestCommitReviewResult> {
+    const pr = await prisma.pullRequest.findUnique({
+      where: { id: pullRequestId },
+      include: { reviewers: true },
+    });
+
+    if (!pr || pr.state !== "OPEN") return { ok: false, reason: "NOT_FOUND" };
+    if (pr.authorId !== requesterId) return { ok: false, reason: "NOT_AUTHOR" };
+
+    const eligible = new Set(pr.reviewers.map((reviewer) => reviewer.userId));
+    const targetIds = [...new Set(reviewerIds)].filter((id) => eligible.has(id));
+    if (targetIds.length === 0) return { ok: false, reason: "NO_REVIEWERS_SELECTED" };
+
+    const commits = await this.activeCommits(pullRequestId);
+    const startIndex = commits.findIndex((commit) => commit.hash === fromHash);
+    if (startIndex === -1) return { ok: false, reason: "COMMIT_NOT_FOUND" };
+
+    const requested = commits.slice(startIndex);
+    const requestedKeys = requested.map((commit) => commit.patchKey);
+
+    const existingMarks = await prisma.commitReviewMark.findMany({
+      where: { pullRequestId, reviewerId: { in: targetIds }, patchKey: { in: requestedKeys } },
+    });
+    const alreadyRequested = new Set(
+      existingMarks
+        .filter((mark) => mark.status === "REQUESTED")
+        .map((mark) => `${mark.reviewerId}:${mark.patchKey}`)
+    );
+
+    for (const reviewerId of targetIds) {
+      for (const patchKey of requestedKeys) {
+        if (alreadyRequested.has(`${reviewerId}:${patchKey}`)) continue;
+        await prisma.commitReviewMark.upsert({
+          where: { pullRequestId_reviewerId_patchKey: { pullRequestId, reviewerId, patchKey } },
+          create: {
+            pullRequestId,
+            reviewerId,
+            patchKey,
+            status: "REQUESTED",
+            requestedById: requesterId,
+            requestedAt: now,
+          },
+          update: { status: "REQUESTED", requestedById: requesterId, requestedAt: now, reviewedAt: null },
+        });
+      }
+
+      await prisma.pREvent.create({
+        data: {
+          pullRequestId,
+          eventType: "PR_COMMIT_REVIEW_REQUESTED",
+          actorId: reviewerId,
+          payload: {
+            requestedBy: requesterId,
+            from: requested[0]!.hash,
+            to: requested[requested.length - 1]!.hash,
+            count: requested.length,
+          },
+        },
+      });
+    }
+
+    return {
+      ok: true,
+      requestedIds: targetIds,
+      commits: requested,
+      link: linkForCommitSpan(repoRefOf(pr), pr.bitbucketId, requested[0]!, requested[requested.length - 1]!),
+    };
+  }
+
+  async markReviewed(
+    pullRequestId: string,
+    reviewerId: string,
+    scope: MarkScope,
+    now: Date = new Date()
+  ): Promise<MarkCommitsReviewedResult> {
+    const pr = await prisma.pullRequest.findUnique({
+      where: { id: pullRequestId },
+      include: { reviewers: true },
+    });
+
+    if (!pr || pr.state !== "OPEN") return { ok: false, reason: "NOT_FOUND" };
+    if (!pr.reviewers.some((reviewer) => reviewer.userId === reviewerId)) {
+      return { ok: false, reason: "NOT_REVIEWER" };
+    }
+
+    const commits = await this.activeCommits(pullRequestId);
+    const marks = await prisma.commitReviewMark.findMany({ where: { pullRequestId, reviewerId } });
+    const pendingKeys = new Set(
+      marks.filter((mark) => mark.status === "REQUESTED").map((mark) => mark.patchKey)
+    );
+    const activeKeys = new Set(commits.map((commit) => commit.patchKey));
+
+    const keysToMark =
+      scope === "ALL_PENDING"
+        ? [...pendingKeys].filter((key) => activeKeys.has(key))
+        : [...new Set(scope.patchKeys)];
+
+    if (keysToMark.length === 0) return { ok: false, reason: "NOTHING_TO_MARK" };
+
+    for (const patchKey of keysToMark) {
+      await prisma.commitReviewMark.upsert({
+        where: { pullRequestId_reviewerId_patchKey: { pullRequestId, reviewerId, patchKey } },
+        create: { pullRequestId, reviewerId, patchKey, status: "REVIEWED", reviewedAt: now },
+        update: { status: "REVIEWED", reviewedAt: now },
+      });
+      pendingKeys.delete(patchKey);
+    }
+
+    const remaining = [...pendingKeys].filter((key) => activeKeys.has(key)).length;
+    const markedSet = new Set(keysToMark);
+
+    await prisma.pREvent.create({
+      data: {
+        pullRequestId,
+        eventType: "PR_COMMITS_REVIEWED",
+        actorId: reviewerId,
+        payload: {
+          count: keysToMark.length,
+          remaining,
+          hashes: commits
+            .filter((commit) => markedSet.has(commit.patchKey))
+            .map((commit) => commit.hash)
+            .slice(0, EVENT_HASH_LIMIT),
+        },
+      },
+    });
+
+    return { ok: true, reviewed: keysToMark.length, remaining };
+  }
+
+  async pendingCount(pullRequestId: string, reviewerId: string): Promise<number> {
+    const [commits, marks] = await Promise.all([
+      this.activeCommits(pullRequestId),
+      prisma.commitReviewMark.findMany({ where: { pullRequestId, reviewerId, status: "REQUESTED" } }),
+    ]);
+    const pendingKeys = new Set(marks.map((mark) => mark.patchKey));
+    return commits.filter((commit) => pendingKeys.has(commit.patchKey)).length;
+  }
+
+  async resolvePendingOnVerdict(pullRequestId: string, reviewerId: string, now: Date = new Date()): Promise<void> {
+    await prisma.commitReviewMark.updateMany({
+      where: { pullRequestId, reviewerId, status: "REQUESTED" },
+      data: { status: "REVIEWED", reviewedAt: now },
+    });
+  }
+
+  async resolveLink(link: string, preferredPullRequestId?: string): Promise<CommitLinkResolution> {
+    const parsed = parseCommitLink(link);
+    if (!parsed) return { ok: false, reason: "INVALID_LINK" };
+
+    const linkRepo: RepoRef = { workspace: parsed.workspace, repo: parsed.repo };
+
+    let pullRequest: PullRequest | null;
+
+    const linkedPrId = parsed.prId;
+
+    if (linkedPrId !== null) {
+      pullRequest = await this.findOpenPRByNumber(linkRepo, linkedPrId);
+    } else if (parsed.kind === "commit") {
+      const candidates = await this.candidatePRsForCommit(linkRepo, parsed.hash);
+      const preferred = candidates.find((candidate) => candidate.id === preferredPullRequestId);
+
+      if (preferred) {
+        pullRequest = preferred;
+      } else if (candidates.length > 1) {
+        return {
+          ok: false,
+          reason: "AMBIGUOUS",
+          candidates: candidates.map((candidate) => ({
+            id: candidate.id,
+            bitbucketId: candidate.bitbucketId,
+            title: candidate.title,
+            repositorySlug: candidate.repositorySlug,
+          })),
+        };
+      } else {
+        pullRequest = candidates[0] ?? null;
+      }
+    } else {
+      pullRequest = null;
+    }
+
+    if (!pullRequest) return { ok: false, reason: "PR_NOT_FOUND" };
+
+    const commits = await this.commitsForLink(pullRequest.id, parsed);
+    if (commits.length === 0) return { ok: false, reason: "COMMITS_NOT_FOUND" };
+
+    return { ok: true, pullRequest, commits };
+  }
+
+  async markReviewedFromLink(
+    reviewerId: string,
+    link: string,
+    preferredPullRequestId?: string
+  ): Promise<MarkFromLinkResult> {
+    const resolution = await this.resolveLink(link, preferredPullRequestId);
+    if (!resolution.ok) return resolution;
+
+    const result = await this.markReviewed(resolution.pullRequest.id, reviewerId, {
+      patchKeys: resolution.commits.map((commit) => commit.patchKey),
+    });
+    if (!result.ok) return result;
+
+    return { ok: true, pullRequest: resolution.pullRequest, reviewed: result.reviewed, remaining: result.remaining };
+  }
+
+  private async commitsForLink(pullRequestId: string, parsed: ParsedCommitLink): Promise<PRCommit[]> {
+    const select = (commits: PRCommit[]) =>
+      parsed.kind === "commit"
+        ? commits.filter((commit) => hashMatches(commit.hash, parsed.hash))
+        : commitsInRange(commits, parsed.headHash, parsed.baseHash);
+
+    const stored = select(await this.activeCommits(pullRequestId));
+    if (stored.length > 0) return stored;
+
+    await this.syncCommitsSafely(pullRequestId);
+    return select(await this.activeCommits(pullRequestId));
+  }
+
+  private async findOpenPRByNumber(repo: RepoRef, bitbucketId: number): Promise<PullRequest | null> {
+    const prs = await prisma.pullRequest.findMany({ where: { bitbucketId, state: "OPEN" } });
+    return prs.find((pr) => isSameRepo(repoRefOf(pr), repo)) ?? null;
+  }
+
+  private async candidatePRsForCommit(repo: RepoRef, hash: string): Promise<PullRequest[]> {
+    const stored = await prisma.pRCommit.findMany({
+      where: { hash: { startsWith: hash }, removedAt: null, pullRequest: { state: "OPEN" } },
+      include: { pullRequest: true },
+    });
+
+    const storedPRs = uniqueById(
+      stored.map((commit) => commit.pullRequest).filter((pr) => isSameRepo(repoRefOf(pr), repo))
+    );
+
+    const message = stored[0]?.message ?? (await this.fetchCommitMessage(repo, hash));
+    const issueKey = message ? extractIssueKey(message) : null;
+    if (issueKey === null) return storedPRs;
+
+    const openPRs = await prisma.pullRequest.findMany({ where: { state: "OPEN" } });
+    const keyPRs = openPRs.filter(
+      (pr) => isSameRepo(repoRefOf(pr), repo) && branchMatchesIssueKey(pr.sourceBranch, issueKey)
+    );
+
+    if (keyPRs.length === 0) return storedPRs;
+    if (keyPRs.length === 1) return keyPRs;
+
+    const storedIds = new Set(storedPRs.map((pr) => pr.id));
+    const overlap = keyPRs.filter((pr) => storedIds.has(pr.id));
+    return overlap.length > 0 ? overlap : keyPRs;
+  }
+
+  private async fetchCommitMessage(repo: RepoRef, hash: string): Promise<string | null> {
+    if (!bitbucketApiService.hasCredentials()) return null;
+    try {
+      const commit = await bitbucketApiService.getCommit(repo.workspace, repo.repo, hash);
+      return commit?.message ?? null;
+    } catch (error) {
+      console.error(`[CommitService] Failed to fetch commit ${hash}:`, error);
+      return null;
+    }
+  }
+}
+
+function uniqueById<T extends { id: string }>(items: T[]): T[] {
+  return [...new Map(items.map((item) => [item.id, item])).values()];
+}
+
+export const commitService = new CommitService();

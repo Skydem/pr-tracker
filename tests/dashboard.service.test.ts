@@ -49,6 +49,8 @@ function prRecord(overrides: Record<string, unknown> = {}) {
       { eventType: "PR_CREATED", actorId: people.john.id, createdAt: new Date("2026-08-20T10:00:00Z") },
     ],
     aiReview: null,
+    commits: [],
+    commitReviewMarks: [],
     ...overrides,
   };
 }
@@ -568,6 +570,71 @@ describe("DashboardService", () => {
           },
         })
       );
+    });
+  });
+
+  describe("commit review", () => {
+    const commit = (hash: string, parentHash: string, patchKey: string, position: number, firstSeenAt: string) => ({
+      hash,
+      parentHash,
+      message: `[SHIP-1] commit ${position}\nbody`,
+      authorRaw: "John Developer <john@example.com>",
+      patchKey,
+      position,
+      firstSeenAt: new Date(firstSeenAt),
+    });
+
+    const commits = [
+      commit("aaaa1111aaaa1111", "bace0000bace0000", "k1", 0, "2026-08-18T10:00:00Z"),
+      commit("bbbb2222bbbb2222", "aaaa1111aaaa1111", "k2", 1, "2026-08-19T10:00:00Z"),
+      commit("cccc3333cccc3333", "bbbb2222bbbb2222", "k3", 2, "2026-08-20T09:00:00Z"),
+    ];
+
+    it("sends an approver back to re-review for requested commits and links exactly those", async () => {
+      vi.mocked(prisma.pullRequest.findMany).mockResolvedValue([
+        prRecord({
+          reviewers: [reviewer(people.sarah, "APPROVED")],
+          events: [{ eventType: "PR_APPROVED", actorId: people.sarah.id, createdAt: new Date("2026-08-18T12:00:00Z") }],
+          commits,
+          commitReviewMarks: [
+            { reviewerId: people.sarah.id, patchKey: "k2", status: "REQUESTED", requestedAt: new Date("2026-08-20T09:30:00Z") },
+            { reviewerId: people.sarah.id, patchKey: "k3", status: "REQUESTED", requestedAt: new Date("2026-08-20T09:30:00Z") },
+          ],
+        }),
+      ] as never);
+
+      const board = await service.getBoard(NOW);
+      const sarah = board.pullRequests[0]!.reviewers[0]!;
+
+      expect(sarah.state).toBe("AWAITING_RE_REVIEW");
+      expect(sarah.pendingCommitCount).toBe(2);
+      expect(sarah.newCommitCount).toBe(0);
+      expect(sarah.pendingCommitsLink).toBe(
+        "https://bitbucket.org/acme-corp/backend-api/pull-requests/482/diff/cccc3333cccc..aaaa1111aaaa"
+      );
+      expect(board.pullRequests[0]!.state).toBe("AWAITING_RE_REVIEW");
+    });
+
+    it("counts commits that arrived after an approval without changing the approval", async () => {
+      vi.mocked(prisma.pullRequest.findMany).mockResolvedValue([
+        prRecord({
+          reviewers: [reviewer(people.sarah, "APPROVED")],
+          events: [{ eventType: "PR_APPROVED", actorId: people.sarah.id, createdAt: new Date("2026-08-18T12:00:00Z") }],
+          commits,
+          commitReviewMarks: [{ reviewerId: people.sarah.id, patchKey: "k3", status: "REVIEWED", requestedAt: null }],
+        }),
+      ] as never);
+
+      const board = await service.getBoard(NOW);
+      const sarah = board.pullRequests[0]!.reviewers[0]!;
+
+      expect(sarah.state).toBe("APPROVED");
+      expect(sarah.newCommitCount).toBe(1);
+      expect(board.pullRequests[0]!.commits.map((c) => [c.shortHash, c.summary, c.linkToHead])).toEqual([
+        ["aaaa111", "[SHIP-1] commit 0", "https://bitbucket.org/acme-corp/backend-api/pull-requests/482/diff/cccc3333cccc..bace0000bace"],
+        ["bbbb222", "[SHIP-1] commit 1", "https://bitbucket.org/acme-corp/backend-api/pull-requests/482/diff/cccc3333cccc..aaaa1111aaaa"],
+        ["cccc333", "[SHIP-1] commit 2", "https://bitbucket.org/acme-corp/backend-api/commits/cccc3333cccc3333"],
+      ]);
     });
   });
 });

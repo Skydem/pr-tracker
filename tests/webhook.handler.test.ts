@@ -22,6 +22,14 @@ vi.mock("../src/services/pr.service.js", () => ({
 vi.mock("../src/services/user.service.js", () => ({
   userService: {
     findOrCreateUser: vi.fn(),
+    getUserByBitbucketUuid: vi.fn().mockResolvedValue(null),
+  },
+}));
+
+vi.mock("../src/services/commit.service.js", () => ({
+  commitService: {
+    syncCommitsSafely: vi.fn(),
+    resolvePendingOnVerdict: vi.fn(),
   },
 }));
 

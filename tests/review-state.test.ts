@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   deriveReviewerState,
+  deriveReviewerStateSince,
   derivePRState,
   comparePRState,
   isAwaitingAction,
@@ -243,5 +244,26 @@ describe("initials", () => {
 
   it("handles empty input", () => {
     expect(initials("   ")).toBe("??");
+  });
+});
+
+describe("deriveReviewerState with requested commits", () => {
+  const requestedAt = at("2026-08-03T10:00:00Z");
+
+  it("pulls an approver back into re-review while commits are requested from them", () => {
+    const events = [approval("user-1", "2026-08-01T10:00:00Z")];
+    expect(deriveReviewerState("APPROVED", "user-1", events, requestedAt)).toBe("AWAITING_RE_REVIEW");
+    expect(deriveReviewerStateSince(at("2026-07-30T10:00:00Z"), "APPROVED", "user-1", events, requestedAt)).toEqual(
+      requestedAt
+    );
+  });
+
+  it("returns to the earlier verdict once nothing is requested", () => {
+    const events = [approval("user-1", "2026-08-01T10:00:00Z")];
+    expect(deriveReviewerState("APPROVED", "user-1", events, null)).toBe("APPROVED");
+  });
+
+  it("keeps someone who never reviewed on a first review", () => {
+    expect(deriveReviewerState("PENDING", "user-1", [], requestedAt)).toBe("AWAITING_FIRST_REVIEW");
   });
 });

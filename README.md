@@ -7,6 +7,7 @@ Pull Request tracking application that monitors Bitbucket Cloud PRs and sends Sl
 - Tracks PR events (created, updated, approved, changes requested, comments, merged, declined)
 - Sends Slack DM notifications to relevant team members
 - Slash commands to check PR status and pending reviews
+- Commit-level re-review: authors ask reviewers to look at the commits from any commit to the latest, copy a Bitbucket link to exactly those commits, and reviewers mark them reviewed from the dashboard, Slack, or by pasting the link
 - Automatic user linking via email matching between Bitbucket and Slack
 - Mute/unmute notifications per user
 - Admin commands for user management
@@ -76,7 +77,7 @@ Navigate to **Slash Commands** and create:
 - Command: `/pr`
 - Request URL: `https://your-domain.com/slack/events`
 - Description: `PR Tracker commands`
-- Usage Hint: `[status|my-reviews|my-prs|nudge|mute|unmute|help]`
+- Usage Hint: `[status|my-reviews|my-prs|nudge|reviewed|mute|unmute|help]`
 
 #### Enable Socket Mode (Optional, for local development)
 
@@ -161,6 +162,7 @@ Users are automatically linked when their Bitbucket email matches their Slack em
 | `/pr my-prs` | List your open PRs with status |
 | `/pr status workspace/repo/123` | View specific PR details |
 | `/pr nudge workspace/repo/123` | Remind pending reviewers |
+| `/pr reviewed <bitbucket link> [pr-number]` | Mark the commit or commit range in a Bitbucket link as reviewed by you |
 | `/pr mute` | Disable DM notifications |
 | `/pr unmute` | Enable DM notifications |
 | `/pr admin` | Admin commands (requires `SLACK_ADMIN_USER_ID`) |

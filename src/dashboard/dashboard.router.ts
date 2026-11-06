@@ -7,6 +7,12 @@ import { isAdminSlackUser } from "../utils/admin.js";
 import { aiReviewService, type AiReviewRequestFailure } from "../services/ai-review.service.js";
 import { hurryService, type HurryFailure } from "../services/hurry.service.js";
 import { requireViewer } from "../auth/session.js";
+import { commitService, type RequestCommitReviewResult } from "../services/commit.service.js";
+import {
+  describeLinkFailure,
+  markAllPendingReviewed,
+  markLinkReviewed,
+} from "../services/commit-review.flow.js";
 import { clampLimit } from "../utils/activity.js";
 import {
   renderBoard,
@@ -116,6 +122,41 @@ export function createDashboardRouter(): Router {
     res.json({ ok: true, requested: result.requestedIds.length });
   });
 
+  router.post("/pr/:prId/request-commit-review", requireViewer, async (req: Request, res: Response) => {
+    const viewer = req.viewer;
+
+    if (!viewer || viewer.userId === null) {
+      res.status(401).json({ error: "Sign in with Slack to do that" });
+      return;
+    }
+
+    const body = req.body as { reviewerIds?: unknown; fromHash?: unknown };
+    const reviewerIds = Array.isArray(body.reviewerIds)
+      ? body.reviewerIds.filter((id): id is string => typeof id === "string")
+      : [];
+    const fromHash = typeof body.fromHash === "string" ? body.fromHash : "";
+
+    const result = await commitService.requestReview(req.params.prId!, viewer.userId, reviewerIds, fromHash);
+
+    if (!result.ok) {
+      res.status(commitReviewErrorStatus(result.reason)).json({ error: commitReviewErrorMessage(result.reason) });
+      return;
+    }
+
+    const updatedPR = await prService.getPRWithReviewers(req.params.prId!).catch(() => null);
+    if (updatedPR) {
+      await notificationService.notifyReviewersOnCommitReviewRequested(
+        updatedPR,
+        result.requestedIds,
+        viewer.displayName,
+        result.commits.map((commit) => ({ hash: commit.hash, message: commit.message })),
+        result.link
+      );
+    }
+
+    res.json({ ok: true, requested: result.requestedIds.length, commits: result.commits.length, link: result.link });
+  });
+
   router.post("/pr/:prId/mark-re-reviewed", requireViewer, async (req: Request, res: Response) => {
     const viewer = req.viewer;
 
@@ -124,19 +165,54 @@ export function createDashboardRouter(): Router {
       return;
     }
 
-    const result = await prService.markReReviewed(req.params.prId!, viewer.userId);
+    const result = await markAllPendingReviewed(req.params.prId!, {
+      userId: viewer.userId,
+      displayName: viewer.displayName,
+    });
 
     if (!result.ok) {
       res.status(reReviewedErrorStatus(result.reason)).json({ error: reReviewedErrorMessage(result.reason) });
       return;
     }
 
-    const updatedPR = await prService.getPRWithReviewers(req.params.prId!).catch(() => null);
-    if (updatedPR) {
-      await notificationService.notifyAuthorOnReReviewed(updatedPR, viewer.displayName);
+    res.json({ ok: true, reviewedCommits: result.reviewedCommits, remaining: result.remaining });
+  });
+
+  router.post("/mark-reviewed-by-link", requireViewer, async (req: Request, res: Response) => {
+    const viewer = req.viewer;
+
+    if (!viewer || viewer.userId === null) {
+      res.status(401).json({ error: "Sign in with Slack to do that" });
+      return;
     }
 
-    res.json({ ok: true });
+    const body = req.body as { link?: unknown; pullRequestId?: unknown };
+    const link = typeof body.link === "string" ? body.link : "";
+    const pullRequestId = typeof body.pullRequestId === "string" ? body.pullRequestId : undefined;
+
+    const result = await markLinkReviewed(
+      { userId: viewer.userId, displayName: viewer.displayName },
+      link,
+      pullRequestId
+    );
+
+    if (result.ok) {
+      res.json({
+        ok: true,
+        bitbucketId: result.pullRequest.bitbucketId,
+        title: result.pullRequest.title,
+        reviewed: result.reviewed,
+        remaining: result.remaining,
+      });
+      return;
+    }
+
+    if (result.reason === "AMBIGUOUS") {
+      res.status(409).json({ error: describeLinkFailure(result), candidates: result.candidates });
+      return;
+    }
+
+    res.status(linkErrorStatus(result.reason)).json({ error: describeLinkFailure(result) });
   });
 
   router.post("/pr/:prId/request-ai-review", requireViewer, async (req: Request, res: Response) => {
@@ -287,5 +363,42 @@ function reReviewedErrorMessage(reason: "NOT_FOUND" | "NOT_REVIEWER" | "NOT_AWAI
       return "Only a reviewer on this PR can do that";
     case "NOT_AWAITING_RE_REVIEW":
       return "No re-review was requested from you";
+  }
+}
+
+function commitReviewErrorStatus(reason: Exclude<RequestCommitReviewResult, { ok: true }>["reason"]): number {
+  switch (reason) {
+    case "NOT_FOUND":
+      return 404;
+    case "NOT_AUTHOR":
+      return 403;
+    case "NO_REVIEWERS_SELECTED":
+    case "COMMIT_NOT_FOUND":
+      return 400;
+  }
+}
+
+function commitReviewErrorMessage(reason: Exclude<RequestCommitReviewResult, { ok: true }>["reason"]): string {
+  switch (reason) {
+    case "NOT_FOUND":
+      return "Pull request not found";
+    case "NOT_AUTHOR":
+      return "Only the author can request a review of commits";
+    case "NO_REVIEWERS_SELECTED":
+      return "Select at least one reviewer";
+    case "COMMIT_NOT_FOUND":
+      return "That commit is no longer part of the pull request. Reload and pick again.";
+  }
+}
+
+function linkErrorStatus(reason: string): number {
+  switch (reason) {
+    case "INVALID_LINK":
+    case "NOTHING_TO_MARK":
+      return 400;
+    case "NOT_REVIEWER":
+      return 403;
+    default:
+      return 404;
   }
 }

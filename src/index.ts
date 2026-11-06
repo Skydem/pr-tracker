@@ -11,6 +11,7 @@ import { registerAllCommands } from "./commands/index.js";
 import { userService } from "./services/user.service.js";
 import { slackService } from "./services/slack.service.js";
 import { aiReviewService } from "./services/ai-review.service.js";
+import { commitService } from "./services/commit.service.js";
 import { prisma } from "./db/client.js";
 
 async function main() {
@@ -59,6 +60,15 @@ async function main() {
       ? `AI review: enabled (repo ${config.aiReview.repoPath})`
       : "AI review: disabled (set AI_REVIEW_REPO_PATH to enable)"
   );
+
+  void commitService
+    .backfillOpenPullRequests()
+    .then(({ synced, failed }) => {
+      if (synced > 0 || failed > 0) {
+        console.log(`Commit tracking: backfilled ${synced} open PR(s), ${failed} failed`);
+      }
+    })
+    .catch((error) => console.error("Commit tracking: backfill failed:", error));
 
   // Start both servers
   await app.start();

@@ -77,7 +77,7 @@ Server-rendered HTML at `/dashboard` (`/` redirects there). No client-side frame
 Two rules, and the asymmetry between them is intentional:
 
 - **`CHANGES_REQUESTED` is stale once the author pushes** → `AWAITING_RE_REVIEW`. The reviewer asked for changes, the changes arrived, the ball is back in their court.
-- **`APPROVED` is terminal.** A push never revokes it. Someone who approved has signed off and stopped caring; dragging them back would flood the board with re-reviews every time a branch is rebased. Note that a rebase changes commit hashes without changing content, so a hash-based rule would otherwise invalidate approvals for no reason.
+- **`APPROVED` is terminal** unless the author explicitly requests commits (see Commit Review below). A push never revokes it. Someone who approved has signed off and stopped caring; dragging them back would flood the board with re-reviews every time a branch is rebased. Note that a rebase changes commit hashes without changing content, so a hash-based rule would otherwise invalidate approvals for no reason.
 
 The stored `PRReviewer.status` is only a fallback for reviewers with no logged verdict (PRs imported before the tracker ran), plus the `PENDING` case, which means the reviewer actively withdrew their verdict in Bitbucket and does count as a re-review.
 
@@ -123,13 +123,27 @@ A signed-in developer can hurry whoever a PR is waiting on, once the PR has sat 
 - `POST /dashboard/pr/:prId/hurry` (`requireViewer`) → `{ ok, count }` and a Slack DM to each target (`NotificationService.notifyOnHurry`, mute respected), or 403 you are a target / 404 / 409 not hurryable / 429 cooling down (`DASHBOARD_HURRY_COOLDOWN_MINUTES`, default 60, per person per PR).
 - `BoardPullRequest.hurry.count` counts both hurry events since the PR's current headline state began. The card grows with that count (capped at 6 levels) and shrinks back as soon as the state changes (author pushes, a reviewer responds so the PR moves on). The game itself runs client-side, so the server cannot tell whether someone actually mashed; it only enforces eligibility and the cooldown.
 
+### Commit Review
+
+Every PR's commit list is stored (`PRCommit`), so an author can ask for a re-review of just the commits that changed instead of the whole PR, and reviewers can mark those commits reviewed.
+
+- **Sync**: `CommitService.syncCommits` fetches `/pullrequests/{id}/commits` from the Bitbucket API (needs `BITBUCKET_EMAIL`/`BITBUCKET_API_TOKEN`) on every `pullrequest:created`/`updated` webhook and, at startup, for every open PR with no stored commits (`backfillOpenPullRequests`). The API repo slug comes from the PR URL (`repoRefOf`), not `repositorySlug`, which holds the display name. Commits that disappear (rebase, force-push) get `removedAt`; they are never deleted.
+- **Rebase-proof identity**: `patchKey` = sha1 of author email + trimmed message + occurrence index among identical author/message pairs (`patchKeys` in `src/utils/commit-links.ts`). A rebased commit keeps its key, so review marks and `firstSeenAt` carry over; a second "[SHIP-1] fixes" pushed later gets a new index and counts as new. An amended message counts as a new commit.
+- **`firstSeenAt`**: the commit date on a PR's first sync (so backfilled history is not "new"), the sync time afterwards (local commit dates predate the push).
+- **Request**: the author picks a start commit (to the latest) and reviewers in the person-board dialog → `POST /dashboard/pr/:prId/request-commit-review` `{ reviewerIds, fromHash }` → `CommitReviewMark` rows `REQUESTED` per reviewer × patchKey, one `PR_COMMIT_REVIEW_REQUESTED` event per reviewer, Slack DM with the commit list, Bitbucket link and a **Mark reviewed** button. Requests accumulate: asking for 1–3 and later 4–6 leaves 1–6 pending. PRs without stored commits fall back to the whole-PR `request-re-review`.
+- **State**: any `REQUESTED` mark on a commit still in the PR puts a reviewer who has reviewed before in `AWAITING_RE_REVIEW` (since the earliest request), overriding `APPROVED`/`CHANGES_REQUESTED`; once none remain, the previous verdict applies again. Someone who never reviewed stays `AWAITING_FIRST_REVIEW`.
+- **Mark reviewed** (`CommitService.markReviewed`, flows in `commit-review.flow.ts` also DM the author with what is left): dashboard "Mark N commits reviewed" (`mark-re-reviewed`, also clears the legacy whole-PR request), the Slack button (`mark_commits_reviewed` action), `/pr reviewed <link> [pr-number]`, or the "Reviewed from a link?" box (`POST /dashboard/mark-reviewed-by-link` `{ link, pullRequestId? }`, 409 with `candidates` when ambiguous). Approving or requesting changes in Bitbucket also resolves that reviewer's requested commits. Marking is tracker-only; nothing is approved in Bitbucket.
+- **"+N new"**: commits whose `firstSeenAt` is after a reviewer's last whole-PR review (`PR_APPROVED`/`PR_CHANGES_REQUESTED`/`PR_RE_REVIEWED`) and that they have no mark for. Informational only: no state change, no notification.
+- **Links** (`src/utils/commit-links.ts`): single commit `https://bitbucket.org/{ws}/{repo}/commits/{hash}`; range `.../pull-requests/{id}/diff/{head12}..{parentOfOldest12}` — Bitbucket puts the **newest** commit first and the base is exclusive (`commitsInRange` walks parent links from head to base).
+- **Link → PR**: range and `/pull-requests/{id}/commits/{hash}` links carry the PR number. A bare commit link is matched by the commit message's issue key (`[SHIP-467]`) against open PRs' source branches (`feature/SHIP-467`, digit-boundary aware), falling back to stored commit hashes; the message comes from the stored commit or the Bitbucket API. Several candidates → the user picks one.
+
 ### Webhook Events Handled
 
 `pullrequest:created`, `pullrequest:updated`, `pullrequest:approved`, `pullrequest:changes_request_created`, `pullrequest:comment_created`, `pullrequest:fulfilled`, `pullrequest:rejected`
 
 ### Slack Commands
 
-All commands use `/pr` prefix: `status <ws/repo/id>`, `my-reviews`, `my-prs`, `nudge <ws/repo/id>`, `mute`, `unmute`, `watch`, `unwatch`, `help`, `admin` (requires the caller to be in `SLACK_ADMIN_USER_ID`, a comma-separated list; `isAdminSlackUser` in `src/utils/admin.ts`)
+All commands use `/pr` prefix: `status <ws/repo/id>`, `my-reviews`, `my-prs`, `nudge <ws/repo/id>`, `reviewed <bitbucket link> [pr-number]`, `mute`, `unmute`, `watch`, `unwatch`, `help`, `admin` (requires the caller to be in `SLACK_ADMIN_USER_ID`, a comma-separated list; `isAdminSlackUser` in `src/utils/admin.ts`)
 
 ### Database Models
 
@@ -137,6 +151,8 @@ All commands use `/pr` prefix: `status <ws/repo/id>`, `my-reviews`, `my-prs`, `n
 - **PullRequest**: Unique by (bitbucketId, repositorySlug, workspaceSlug). `isDraft` mirrors Bitbucket's `draft` flag (kept as-is when a payload omits it); drafts are left off every dashboard board and cannot be hurried. `sourceCommitHash` holds the branch head last seen; comparing it against an incoming payload is how a real push is told apart from a title/description edit.
 - **PRReviewer**: Junction table with review status
 - **PREvent**: Audit log of all PR events. `PR_COMMITS_PUSHED` is ours, not Bitbucket's — emitted only when `sourceCommitHash` actually changes, and it is what invalidates stale reviewer verdicts. `PR_HURRIED` / `PR_REVIEWERS_HURRIED` are also ours (dashboard "Hurry up").
+- **PRCommit**: A PR's commits (unique per PR + hash), with `parentHash`, `position` (0 = oldest), rebase-stable `patchKey`, `firstSeenAt` and `removedAt`.
+- **CommitReviewMark**: Per PR × reviewer × `patchKey`: `REQUESTED` (with requester and time) or `REVIEWED`. `PR_COMMIT_REVIEW_REQUESTED` / `PR_COMMITS_REVIEWED` events log the same in the activity feed.
 - **AiReview**: At most one per PullRequest (unique `pullRequestId`); who requested it, status, Claude's final message and cost.
 
 ### Testing
