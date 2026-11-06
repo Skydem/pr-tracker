@@ -1,5 +1,5 @@
 ---
-allowed-tools: mcp__bitbucketMcp__bb_get, mcp__bitbucketMcp__bb_post
+allowed-tools: mcp__bitbucketMcp__bb_get, mcp__bitbucketMcp__bb_post, Skill
 description: Code review a pull request
 argument-hint: [workspace/repo_slug/pr_id]
 model: opus
@@ -96,13 +96,11 @@ Anchor rules (Bitbucket rejects or misplaces the comment otherwise):
 - The line must be part of a hunk in the PR diff (added, deleted, or context). If the best line is not in the diff, anchor to the nearest line in the same file that is
 - Post the comments one at a time, most-severe first. Do not post a general (non-inline) summary comment when there are findings — the inline comments are the review
 
-Each inline comment must be brief, avoid emojis, and state the bug plus the concrete failure scenario. Cite the rule when the finding is a convention violation:
+Before writing any comment, load the `code-review-bitbucket:review-comment-style` skill with the Skill tool and follow it exactly. Every inline comment is one short, human-sounding paragraph (two or three sentences, at most 90 words): the problem and its consequence, the cause, then the fix. No title line, no bold, no "Failure:" section, no before/after narration. Quote the rule when the finding is a convention violation. Example:
 
 ---
 
-**<one-line title of the bug>**
-
-<two to four sentences: what is wrong, and the concrete input/state that makes it fail. If a CLAUDE.md or memory rule is broken, quote it: CLAUDE.md says "<...>". If it depends on another file, name the file and the code>
+One stale unbooked order blocks the org's invoicing forever: the blocking order never gets a `payment_transaction_id` because the org is unset before `updateOrders()`, and `loadOrders()` has no recency bound, so it reappears every run. Bound the blocking check by order age, or limit it to orders invoiced this run, and alert beyond a log line.
 
 _Created with Claude Code_
 

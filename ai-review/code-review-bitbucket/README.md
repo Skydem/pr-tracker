@@ -79,12 +79,10 @@ At most 10 findings, most-severe first, each posted as an inline comment via `bb
 
 ## Review comment format
 
-Each finding is one inline comment on the line it concerns (`inline.path` + `to` for new-side lines, `from` for deleted lines):
+Each finding is one inline comment on the line it concerns (`inline.path` + `to` for new-side lines, `from` for deleted lines). The wording follows the plugin's `review-comment-style` skill (`skills/review-comment-style/SKILL.md`): one short paragraph that reads like a note from a colleague, giving the problem and its consequence, then the cause, then the fix, in at most 90 words with no title line:
 
 ```markdown
-**Missing error handling for OAuth callback**
-
-The callback swallows the exception from `exchangeCode()`, so a revoked grant leaves the user on a blank page. CLAUDE.md says "Always handle OAuth errors".
+The OAuth callback swallows the exception from `exchangeCode()`, so a revoked grant leaves the user on a blank page. Catch it and redirect to the login screen with an error; CLAUDE.md: "Always handle OAuth errors".
 
 _Created with Claude Code_
 ```
