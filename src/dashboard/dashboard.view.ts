@@ -110,6 +110,7 @@ function requestCommitReviewControl(pr: BoardPullRequest, now: Date): string {
     <div class="rr-head">Request re-review <span class="mono muted">#${pr.bitbucketId}</span></div>
     <div class="caps muted">From which commit to the latest</div>
     <div class="rr-list rr-commits">${commitOptions}</div>
+    <div class="small muted">Commits pushed later are added to the request until the reviewer marks it reviewed.</div>
     <div class="rr-link-row"><input class="rr-link mono" type="text" readonly data-rr-link value="${escapeHtml(newestFirst[0]!.linkToHead)}" aria-label="Bitbucket link to the selected commits"><button type="button" class="rr-cancel" data-rr-copy>Copy link</button></div>
     <div class="caps muted">Who should look at them</div>
     <label class="rr-option rr-all"><input type="checkbox" data-rr-all>Select all</label>

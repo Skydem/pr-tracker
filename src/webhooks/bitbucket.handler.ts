@@ -125,9 +125,13 @@ async function handlePRUpdated(payload: BitbucketWebhookPayload): Promise<void> 
   const workspaceSlug = payload.repository.workspace.slug;
 
   const pr = await prService.createOrUpdatePR(payload.pullrequest, workspaceSlug);
-  await commitService.syncCommitsSafely(pr.id);
+  const sync = await commitService.syncCommitsSafely(pr.id);
 
   await prService.logEvent(pr.id, "PR_UPDATED", payload.actor.uuid);
+
+  if (sync.extended.length > 0) {
+    await notificationService.notifyReviewersOnRequestExtended(pr, sync.extended);
+  }
 
   await notificationService.notifyReviewersOnPRUpdated(pr);
 }

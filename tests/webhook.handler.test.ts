@@ -28,7 +28,7 @@ vi.mock("../src/services/user.service.js", () => ({
 
 vi.mock("../src/services/commit.service.js", () => ({
   commitService: {
-    syncCommitsSafely: vi.fn(),
+    syncCommitsSafely: vi.fn().mockResolvedValue({ created: 0, extended: [] }),
     resolvePendingOnVerdict: vi.fn(),
   },
 }));

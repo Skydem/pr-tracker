@@ -227,6 +227,32 @@ export class NotificationService {
     }
   }
 
+  async notifyReviewersOnRequestExtended(
+    pr: PRWithReviewers,
+    extended: { reviewerId: string; added: number }[]
+  ): Promise<void> {
+    try {
+      for (const { reviewerId, added } of extended) {
+        const reviewer = pr.reviewers.find((candidate) => candidate.userId === reviewerId);
+        const slackUserId = reviewer?.user.slackUserId;
+        if (!slackUserId || (await this.isUserMuted(slackUserId))) continue;
+
+        const pending = await commitService.pendingSpan(pr.id, reviewerId);
+        if (pending.link === null) continue;
+
+        const { blocks, text } = slackService.buildCommitReviewExtendedMessage(
+          pr,
+          added,
+          pending.commits.map((commit) => ({ hash: commit.hash, message: commit.message })),
+          pending.link
+        );
+        await slackService.sendDM(slackUserId, blocks, text);
+      }
+    } catch (error) {
+      console.error(`[NotificationService] Failed to notify reviewers on extended request for PR ${pr.id}:`, error);
+    }
+  }
+
   async notifyAuthorOnCommitsReviewed(
     pr: PRWithReviewers,
     reviewerName: string,

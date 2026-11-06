@@ -7,11 +7,12 @@ import { isAdminSlackUser } from "../utils/admin.js";
 import { aiReviewService, type AiReviewRequestFailure } from "../services/ai-review.service.js";
 import { hurryService, type HurryFailure } from "../services/hurry.service.js";
 import { requireViewer } from "../auth/session.js";
-import { commitService, type RequestCommitReviewResult } from "../services/commit.service.js";
+import type { RequestCommitReviewResult } from "../services/commit.service.js";
 import {
   describeLinkFailure,
   markAllPendingReviewed,
   markLinkReviewed,
+  requestCommitReview,
 } from "../services/commit-review.flow.js";
 import { clampLimit } from "../utils/activity.js";
 import {
@@ -136,22 +137,16 @@ export function createDashboardRouter(): Router {
       : [];
     const fromHash = typeof body.fromHash === "string" ? body.fromHash : "";
 
-    const result = await commitService.requestReview(req.params.prId!, viewer.userId, reviewerIds, fromHash);
+    const result = await requestCommitReview(
+      req.params.prId!,
+      { userId: viewer.userId, displayName: viewer.displayName },
+      reviewerIds,
+      fromHash
+    );
 
     if (!result.ok) {
       res.status(commitReviewErrorStatus(result.reason)).json({ error: commitReviewErrorMessage(result.reason) });
       return;
-    }
-
-    const updatedPR = await prService.getPRWithReviewers(req.params.prId!).catch(() => null);
-    if (updatedPR) {
-      await notificationService.notifyReviewersOnCommitReviewRequested(
-        updatedPR,
-        result.requestedIds,
-        viewer.displayName,
-        result.commits.map((commit) => ({ hash: commit.hash, message: commit.message })),
-        result.link
-      );
     }
 
     res.json({ ok: true, requested: result.requestedIds.length, commits: result.commits.length, link: result.link });

@@ -77,7 +77,7 @@ Navigate to **Slash Commands** and create:
 - Command: `/pr`
 - Request URL: `https://your-domain.com/slack/events`
 - Description: `PR Tracker commands`
-- Usage Hint: `[status|my-reviews|my-prs|nudge|reviewed|mute|unmute|help]`
+- Usage Hint: `[status|my-reviews|my-prs|nudge|review|reviewed|mute|unmute|help]`
 
 #### Enable Socket Mode (Optional, for local development)
 
@@ -162,6 +162,7 @@ Users are automatically linked when their Bitbucket email matches their Slack em
 | `/pr my-prs` | List your open PRs with status |
 | `/pr status workspace/repo/123` | View specific PR details |
 | `/pr nudge workspace/repo/123` | Remind pending reviewers |
+| `/pr review <bitbucket link> [pr-number]` | Authors: request a re-review from the link's first commit to the latest, picking reviewers in a private message |
 | `/pr reviewed <bitbucket link> [pr-number]` | Mark the commit or commit range in a Bitbucket link as reviewed by you |
 | `/pr mute` | Disable DM notifications |
 | `/pr unmute` | Enable DM notifications |

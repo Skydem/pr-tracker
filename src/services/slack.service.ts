@@ -380,21 +380,58 @@ export class SlackService {
   ): { blocks: KnownBlock[]; text: string } {
     const count = commits.length;
     const noun = count === 1 ? "commit" : "commits";
-    const text = `${requesterName} asked you to review ${count} ${noun} on "${pr.title}"`;
+    const totalNote =
+      pendingTotal > count ? ` \u2022 ${pendingTotal} commits waiting on you in total` : "";
+
+    return this.commitReviewMessage(
+      pr,
+      `${requesterName} asked you to review ${count} ${noun} on "${pr.title}"`,
+      `Review ${count} ${noun}, from this one to the latest`,
+      `${requesterName} asked you to review these${totalNote}`,
+      commits,
+      link
+    );
+  }
+
+  buildCommitReviewExtendedMessage(
+    pr: PRWithReviewers,
+    added: number,
+    pendingCommits: SlackCommitLine[],
+    link: string
+  ): { blocks: KnownBlock[]; text: string } {
+    const noun = added === 1 ? "commit" : "commits";
+    const total = pendingCommits.length;
+
+    return this.commitReviewMessage(
+      pr,
+      `${added} more ${noun} added to your re-review of "${pr.title}"`,
+      `${added} more ${noun} added to your re-review`,
+      `${pr.author.displayName} pushed after asking you to re-review \u2022 ${total} commit${total === 1 ? "" : "s"} waiting on you in total`,
+      pendingCommits,
+      link
+    );
+  }
+
+  private commitReviewMessage(
+    pr: PRWithReviewers,
+    text: string,
+    heading: string,
+    context: string,
+    commits: SlackCommitLine[],
+    link: string
+  ): { blocks: KnownBlock[]; text: string } {
     const listed = commits
       .slice(-COMMIT_LIST_LIMIT)
       .map((commit) => `\u2022 \`${commit.hash.slice(0, 7)}\` ${escapeMrkdwn(truncate(firstLineOf(commit.message), COMMIT_SUMMARY_CHARS))}`);
-    const hidden = count - listed.length;
+    const hidden = commits.length - listed.length;
     const commitList = [...(hidden > 0 ? [`_\u2026and ${hidden} older_`] : []), ...listed].join("\n");
-    const totalNote =
-      pendingTotal > count ? ` \u2022 ${pendingTotal} commits waiting on you in total` : "";
 
     const blocks = [
       {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: `*Review ${count} new ${noun}*\n<${pr.url}|${escapeMrkdwn(pr.title)}>`,
+          text: `*${heading}*\n<${pr.url}|${escapeMrkdwn(pr.title)}>`,
         },
       },
       {
@@ -403,19 +440,14 @@ export class SlackService {
       },
       {
         type: "context",
-        elements: [
-          {
-            type: "mrkdwn",
-            text: `${requesterName} asked you to review these${totalNote} \u2022 ${pr.workspaceSlug}/${pr.repositorySlug}`,
-          },
-        ],
+        elements: [{ type: "mrkdwn", text: `${context} \u2022 ${pr.workspaceSlug}/${pr.repositorySlug}` }],
       },
       {
         type: "actions",
         elements: [
           {
             type: "button",
-            text: { type: "plain_text", text: count === 1 ? "Open commit" : "Open commits" },
+            text: { type: "plain_text", text: commits.length === 1 ? "Open commit" : "Open commits" },
             url: link,
             action_id: "view_pr_commits",
           },

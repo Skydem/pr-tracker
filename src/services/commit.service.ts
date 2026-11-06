@@ -20,6 +20,7 @@ export interface LinkCandidate {
   bitbucketId: number;
   title: string;
   repositorySlug: string;
+  authorId: string;
 }
 
 export type CommitLinkResolution =
@@ -42,14 +43,26 @@ export type MarkFromLinkResult =
 
 type MarkScope = { patchKeys: string[] } | "ALL_PENDING";
 
+export interface ExtendedRequest {
+  reviewerId: string;
+  added: number;
+}
+
+export interface SyncResult {
+  created: number;
+  extended: ExtendedRequest[];
+}
+
+const EMPTY_SYNC: SyncResult = { created: 0, extended: [] };
+
 const EVENT_HASH_LIMIT = 50;
 
 export class CommitService {
-  async syncCommits(pullRequestId: string, now: Date = new Date()): Promise<number> {
-    if (!bitbucketApiService.hasCredentials()) return 0;
+  async syncCommits(pullRequestId: string, now: Date = new Date()): Promise<SyncResult> {
+    if (!bitbucketApiService.hasCredentials()) return EMPTY_SYNC;
 
     const pr = await prisma.pullRequest.findUnique({ where: { id: pullRequestId } });
-    if (!pr) return 0;
+    if (!pr) return EMPTY_SYNC;
 
     const repo = repoRefOf(pr);
     const remote = (
@@ -111,15 +124,76 @@ export class CommitService {
       await prisma.pRCommit.updateMany({ where: { id: { in: removedIds } }, data: { removedAt: now } });
     }
 
-    return toCreate.length;
+    const newKeys = isInitialSync
+      ? []
+      : toCreate.map((commit) => commit.patchKey).filter((key) => !firstSeenByKey.has(key));
+
+    return {
+      created: toCreate.length,
+      extended: await this.extendOpenRequests(pullRequestId, new Set(keys), newKeys, now),
+    };
   }
 
-  async syncCommitsSafely(pullRequestId: string): Promise<void> {
+  async syncCommitsSafely(pullRequestId: string): Promise<SyncResult> {
     try {
-      await this.syncCommits(pullRequestId);
+      return await this.syncCommits(pullRequestId);
     } catch (error) {
       console.error(`[CommitService] Failed to sync commits for PR ${pullRequestId}:`, error);
+      return EMPTY_SYNC;
     }
+  }
+
+  private async extendOpenRequests(
+    pullRequestId: string,
+    activeKeys: Set<string>,
+    newKeys: string[],
+    now: Date
+  ): Promise<ExtendedRequest[]> {
+    if (newKeys.length === 0) return [];
+
+    const requested = await prisma.commitReviewMark.findMany({
+      where: { pullRequestId, status: "REQUESTED" },
+      orderBy: { requestedAt: "desc" },
+    });
+
+    const openRequests = new Map<string, string | null>();
+    for (const mark of requested) {
+      if (!activeKeys.has(mark.patchKey) || openRequests.has(mark.reviewerId)) continue;
+      openRequests.set(mark.reviewerId, mark.requestedById);
+    }
+
+    const extended: ExtendedRequest[] = [];
+
+    for (const [reviewerId, requestedById] of openRequests) {
+      for (const patchKey of newKeys) {
+        await prisma.commitReviewMark.upsert({
+          where: { pullRequestId_reviewerId_patchKey: { pullRequestId, reviewerId, patchKey } },
+          create: { pullRequestId, reviewerId, patchKey, status: "REQUESTED", requestedById, requestedAt: now },
+          update: { status: "REQUESTED", requestedById, requestedAt: now, reviewedAt: null },
+        });
+      }
+      extended.push({ reviewerId, added: newKeys.length });
+    }
+
+    return extended;
+  }
+
+  async pendingSpan(
+    pullRequestId: string,
+    reviewerId: string
+  ): Promise<{ commits: PRCommit[]; link: string | null }> {
+    const [pr, commits, marks] = await Promise.all([
+      prisma.pullRequest.findUnique({ where: { id: pullRequestId } }),
+      this.activeCommits(pullRequestId),
+      prisma.commitReviewMark.findMany({ where: { pullRequestId, reviewerId, status: "REQUESTED" } }),
+    ]);
+    const pendingKeys = new Set(marks.map((mark) => mark.patchKey));
+    const pending = commits.filter((commit) => pendingKeys.has(commit.patchKey));
+    if (!pr || pending.length === 0) return { commits: pending, link: null };
+    return {
+      commits: pending,
+      link: linkForCommitSpan(repoRefOf(pr), pr.bitbucketId, pending[0]!, pending[pending.length - 1]!),
+    };
   }
 
   async backfillOpenPullRequests(): Promise<{ synced: number; failed: number }> {
@@ -160,6 +234,19 @@ export class CommitService {
     fromHash: string,
     now: Date = new Date()
   ): Promise<RequestCommitReviewResult> {
+    return this.requestCommits(pullRequestId, requesterId, reviewerIds, now, (commits) => {
+      const startIndex = commits.findIndex((commit) => commit.hash === fromHash);
+      return startIndex === -1 ? [] : commits.slice(startIndex);
+    });
+  }
+
+  private async requestCommits(
+    pullRequestId: string,
+    requesterId: string,
+    reviewerIds: string[],
+    now: Date,
+    selectCommits: (activeCommits: PRCommit[]) => PRCommit[]
+  ): Promise<RequestCommitReviewResult> {
     const pr = await prisma.pullRequest.findUnique({
       where: { id: pullRequestId },
       include: { reviewers: true },
@@ -172,11 +259,9 @@ export class CommitService {
     const targetIds = [...new Set(reviewerIds)].filter((id) => eligible.has(id));
     if (targetIds.length === 0) return { ok: false, reason: "NO_REVIEWERS_SELECTED" };
 
-    const commits = await this.activeCommits(pullRequestId);
-    const startIndex = commits.findIndex((commit) => commit.hash === fromHash);
-    if (startIndex === -1) return { ok: false, reason: "COMMIT_NOT_FOUND" };
+    const requested = selectCommits(await this.activeCommits(pullRequestId));
+    if (requested.length === 0) return { ok: false, reason: "COMMIT_NOT_FOUND" };
 
-    const requested = commits.slice(startIndex);
     const requestedKeys = requested.map((commit) => commit.patchKey);
 
     const existingMarks = await prisma.commitReviewMark.findMany({
@@ -332,6 +417,7 @@ export class CommitService {
             bitbucketId: candidate.bitbucketId,
             title: candidate.title,
             repositorySlug: candidate.repositorySlug,
+            authorId: candidate.authorId,
           })),
         };
       } else {

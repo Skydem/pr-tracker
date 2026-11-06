@@ -52,6 +52,13 @@ export function registerHelpCommand(app: App): void {
         type: "section",
         text: {
           type: "mrkdwn",
+          text: "*`/pr review <bitbucket link> [pr-number]`*\nAuthors: ask reviewers you pick to re-review the commit or commit range in a Bitbucket link.",
+        },
+      },
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
           text: "*`/pr reviewed <bitbucket link> [pr-number]`*\nMark the commit or commit range in a Bitbucket link as reviewed by you.",
         },
       },

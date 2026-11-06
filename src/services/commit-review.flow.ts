@@ -1,4 +1,8 @@
-import { commitService, type MarkFromLinkResult } from "./commit.service.js";
+import {
+  commitService,
+  type MarkFromLinkResult,
+  type RequestCommitReviewResult,
+} from "./commit.service.js";
 import { prService } from "./pr.service.js";
 import { notificationService } from "./notification.service.js";
 
@@ -40,6 +44,30 @@ export async function markAllPendingReviewed(
 
   if (pr) await notificationService.notifyAuthorOnReReviewed(pr, reviewer.displayName);
   return { ok: true, reviewedCommits: 0, remaining: 0 };
+}
+
+export async function requestCommitReview(
+  pullRequestId: string,
+  requester: ActingReviewer,
+  reviewerIds: string[],
+  fromHash: string
+): Promise<RequestCommitReviewResult> {
+  const result = await commitService.requestReview(pullRequestId, requester.userId, reviewerIds, fromHash);
+
+  if (!result.ok) return result;
+
+  const pr = await prService.getPRWithReviewers(pullRequestId).catch(() => null);
+  if (pr) {
+    await notificationService.notifyReviewersOnCommitReviewRequested(
+      pr,
+      result.requestedIds,
+      requester.displayName,
+      result.commits.map((commit) => ({ hash: commit.hash, message: commit.message })),
+      result.link
+    );
+  }
+
+  return result;
 }
 
 export async function markLinkReviewed(
