@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { config } from "../config/env.js";
 
-export const AI_REVIEW_MODEL = "sonnet";
+export const AI_REVIEW_MODEL = "opus";
 export const AI_REVIEW_EFFORT = "medium";
 
 const ALLOWED_TOOLS = [
@@ -26,6 +26,12 @@ const DISALLOWED_TOOLS = [
   "WebFetch",
   "WebSearch",
 ];
+
+const HEADLESS_SYSTEM_PROMPT = [
+  "You are running headless: nobody will read or answer questions in this session, and your final message is only stored, never shown to the author.",
+  "Never stop to ask for confirmation or clarification — decide yourself and finish the review.",
+  "If the diff is too large to review exhaustively (e.g. a branch integration with hundreds of files), scope the review down on your own judgement, review that scope, and state in the posted comment(s) what you covered and what you skipped.",
+].join(" ");
 
 const SUMMARY_MAX_CHARS = 20_000;
 const STDERR_TAIL_CHARS = 2_000;
@@ -109,6 +115,8 @@ export class ClaudeReviewRunner implements ReviewRunner {
       "--mcp-config",
       this.mcpConfigJson(),
       "--strict-mcp-config",
+      "--append-system-prompt",
+      HEADLESS_SYSTEM_PROMPT,
       "--output-format",
       "json",
       "--allowedTools",

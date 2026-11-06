@@ -25,19 +25,20 @@ import { ClaudeReviewRunner, AI_REVIEW_MODEL, AI_REVIEW_EFFORT } from "../src/se
 const target = { workspaceSlug: "acme", repositorySlug: "backend", bitbucketId: 482 };
 
 describe("ClaudeReviewRunner.buildArgs", () => {
-  it("runs the review command headless on Sonnet at medium effort with only read tools and the Bitbucket MCP", () => {
+  it("runs the review command headless on Opus at medium effort with only read tools and the Bitbucket MCP", () => {
     const args = new ClaudeReviewRunner().buildArgs(target);
 
-    expect(AI_REVIEW_MODEL).toBe("sonnet");
+    expect(AI_REVIEW_MODEL).toBe("opus");
     expect(AI_REVIEW_EFFORT).toBe("medium");
     expect(args).toContain("--print");
-    expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 2)).toEqual(["--model", "sonnet"]);
+    expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 2)).toEqual(["--model", "opus"]);
     expect(args.slice(args.indexOf("--effort"), args.indexOf("--effort") + 2)).toEqual(["--effort", "medium"]);
     expect(args.slice(args.indexOf("--plugin-dir"), args.indexOf("--plugin-dir") + 2)).toEqual([
       "--plugin-dir",
       "/app/ai-review/code-review-bitbucket",
     ]);
     expect(args).toContain("--strict-mcp-config");
+    expect(args[args.indexOf("--append-system-prompt") + 1]).toMatch(/never stop to ask/i);
     expect(args.at(-1)).toBe("/code-review-bitbucket:code-review acme/backend/482");
 
     const allowed = args[args.indexOf("--allowedTools") + 1]!.split(",");

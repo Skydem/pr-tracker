@@ -197,7 +197,7 @@ Users are automatically linked when their Bitbucket email matches their Slack em
 
 ## AI Code Review
 
-When `AI_REVIEW_REPO_PATH` is set, a developer signed in with Slack sees **Request AI review** on their own open pull requests. The tracker runs the review command shipped in `ai-review/code-review-bitbucket` (`/code-review-bitbucket:code-review`, always on Sonnet at medium effort) headless from that checkout, so the command can load the repo's skills and CLAUDE.md files; the command reads the diff through the Bitbucket MCP server and posts each finding as an inline comment on the line it concerns, or a single general comment when nothing is found. It is a code-reading review: the headless session has no shell, so it never runs tests, linters or builds.
+When `AI_REVIEW_REPO_PATH` is set, a developer signed in with Slack sees **Request AI review** on their own open pull requests. The tracker runs the review command shipped in `ai-review/code-review-bitbucket` (`/code-review-bitbucket:code-review`, always on Opus at medium effort) headless from that checkout, so the command can load the repo's skills and CLAUDE.md files; the command reads the diff through the Bitbucket MCP server and posts each finding as an inline comment on the line it concerns, or a single general comment when nothing is found. It is a code-reading review: the headless session has no shell, so it never runs tests, linters or builds.
 
 Rules:
 - Only the PR author can request it, and each PR gets one review. Only a failed run can be retried.

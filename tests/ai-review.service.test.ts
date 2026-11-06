@@ -46,7 +46,7 @@ function review(overrides: Record<string, unknown> = {}) {
     pullRequestId: "pr-1",
     requestedById: author,
     status: "QUEUED",
-    model: "sonnet",
+    model: "opus",
     summary: null,
     error: null,
     costUsd: null,
@@ -170,7 +170,7 @@ describe("AiReviewService.request", () => {
     await service.idle();
 
     expect(prisma.aiReview.create).toHaveBeenCalledWith({
-      data: { pullRequestId: "pr-1", requestedById: author, model: "sonnet" },
+      data: { pullRequestId: "pr-1", requestedById: author, model: "opus" },
       select: { id: true },
     });
     expect(runner.run).toHaveBeenCalledWith({ workspaceSlug: "acme", repositorySlug: "backend", bitbucketId: 482 });

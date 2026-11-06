@@ -2,7 +2,7 @@
 allowed-tools: mcp__bitbucketMcp__bb_get, mcp__bitbucketMcp__bb_post
 description: Code review a pull request
 argument-hint: [workspace/repo_slug/pr_id]
-model: sonnet
+model: opus
 disable-model-invocation: false
 ---
 
@@ -37,7 +37,7 @@ Count the diff's added + removed lines (from the `bb_get` diff, or `git diff --n
 
 ## Phase 1 — Find candidates (3 correctness angles + 3 cleanup angles + 1 altitude angle + 1 conventions angle, up to 6 each)
 
-Run **8 independent finder angles** via the Agent/Task tool (`subagent_type: "general-purpose"`, `model: "sonnet"` — every subagent in this review runs on Sonnet). Each surfaces **up to 6 candidate findings** with `file`, `line`, a one-line `summary`, and a concrete `failure_scenario`. If the Agent tool is not available in your current tool set, do not error — perform each angle yourself, sequentially, in this context.
+Run **8 independent finder angles** via the Agent/Task tool (`subagent_type: "general-purpose"`, `model: "opus"` — every subagent in this review runs on Opus). Each surfaces **up to 6 candidate findings** with `file`, `line`, a one-line `summary`, and a concrete `failure_scenario`. If the Agent tool is not available in your current tool set, do not error — perform each angle yourself, sequentially, in this context.
 
 ### Angle A — line-by-line diff scan
 Read every hunk in the diff, line by line. Then Read the enclosing function for each hunk — bugs in unchanged lines of a touched function are in scope (the PR re-exposes or fails to fix them). For every line ask: what input, state, timing, or platform makes this line wrong? Look for inverted/wrong conditions, off-by-one, null/undefined deref, missing `await`, falsy-zero checks, wrong-variable copy-paste, error swallowed in catch, unescaped regex metachars.
@@ -69,7 +69,7 @@ Pass every candidate with a nameable failure scenario through — finders that s
 
 ## Phase 2 — Verify (1-vote, recall-biased)
 
-Dedup near-duplicates (same defect, same location, same reason → keep one). For each remaining candidate, run **one verifier** via the Agent tool (`model: "sonnet"`): give it the diff, the relevant file(s), and the candidate; it returns exactly one of **CONFIRMED / PLAUSIBLE / REFUTED**.
+Dedup near-duplicates (same defect, same location, same reason → keep one). For each remaining candidate, run **one verifier** via the Agent tool (`model: "opus"`): give it the diff, the relevant file(s), and the candidate; it returns exactly one of **CONFIRMED / PLAUSIBLE / REFUTED**.
 
 **PLAUSIBLE by default** — do not refute a candidate for being "speculative" or "depends on runtime state" when the state is realistic: concurrency races, nil/undefined on a rare-but-reachable path (error handler, cold cache, missing optional field), falsy-zero treated as missing, off-by-one on a boundary the code does not exclude, retry storms / partial failures, regex/allowlist that lost an anchor. These are PLAUSIBLE.
 **REFUTED** only when constructible from the code: factually wrong (quote the actual line); provably impossible (type/constant/invariant — show it); already handled in this diff (cite the guard); or pure style with no observable effect.

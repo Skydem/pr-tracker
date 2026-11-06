@@ -10,13 +10,13 @@ The Code Review Plugin reviews a pull request by fanning out eight independent f
 
 ### `/code-review-bitbucket:code-review [workspace/repo_slug/pr_id]`
 
-Performs an automated code review on a pull request at high effort (recall-biased), always on Sonnet. Pass the target as `workspace/repo_slug/pr_id` (this is how PR Tracker invokes it); without an argument it reviews the current branch's PR.
+Performs an automated code review on a pull request at high effort (recall-biased), always on Opus. Pass the target as `workspace/repo_slug/pr_id` (this is how PR Tracker invokes it); without an argument it reviews the current branch's PR.
 
 **What it does:**
 1. Discovers the CLAUDE.md files and shiplink skills that govern the change, and loads them as review criteria (see [Skills routing](#skills-routing))
 2. Gathers the pull request diff (via `bb_get`)
 3. Sizes the diff and derives a finder budget (~`ceil(lines / 150)`, clamped 2–8)
-4. Runs 8 independent finder angles (Sonnet, general-purpose agents), up to 6 candidates each
+4. Runs 8 independent finder angles (Opus, general-purpose agents), up to 6 candidates each
 5. Verifies each candidate with a one-vote, recall-biased pass (CONFIRMED / PLAUSIBLE / REFUTED)
 6. Posts the surviving findings (at most 10, most-severe first) as inline Bitbucket PR comments, one per finding, anchored to the file and line
 
