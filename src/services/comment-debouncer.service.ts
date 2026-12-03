@@ -5,7 +5,7 @@ const DEBOUNCE_WINDOW_MS = 10_000;
 
 interface BufferedComment {
   pr: PRWithReviewers;
-  commenterUuid: string;
+  commenterGithubId: number;
   commenterName: string;
   count: number;
   timer: ReturnType<typeof setTimeout>;
@@ -16,10 +16,10 @@ export class CommentDebouncerService {
 
   bufferComment(
     pr: PRWithReviewers,
-    commenterUuid: string,
+    commenterGithubId: number,
     commenterName: string
   ): void {
-    const key = `${pr.id}:${commenterUuid}`;
+    const key = `${pr.id}:${commenterGithubId}`;
     const existing = this.buffer.get(key);
 
     if (existing) {
@@ -30,7 +30,7 @@ export class CommentDebouncerService {
     }
 
     const timer = setTimeout(() => this.flush(key), DEBOUNCE_WINDOW_MS);
-    this.buffer.set(key, { pr, commenterUuid, commenterName, count: 1, timer });
+    this.buffer.set(key, { pr, commenterGithubId, commenterName, count: 1, timer });
   }
 
   private async flush(key: string): Promise<void> {
@@ -42,13 +42,13 @@ export class CommentDebouncerService {
       if (entry.count === 1) {
         await notificationService.notifyAuthorOnComment(
           entry.pr,
-          entry.commenterUuid,
+          entry.commenterGithubId,
           entry.commenterName
         );
       } else {
         await notificationService.notifyAuthorOnBatchedComments(
           entry.pr,
-          entry.commenterUuid,
+          entry.commenterGithubId,
           entry.commenterName,
           entry.count
         );

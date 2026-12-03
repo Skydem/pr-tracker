@@ -18,7 +18,7 @@ export function registerNudgeCommand(app: App): void {
     if (!user) {
       await respond({
         response_type: "ephemeral",
-        text: "You haven't linked your Bitbucket account yet. Use `/pr link <your-bitbucket-email>` first.",
+        text: "You haven't been matched to a GitHub account yet. Ask an admin to run `/pr admin link-github <your-github-login> @you`.",
       });
       return;
     }
@@ -28,7 +28,7 @@ export function registerNudgeCommand(app: App): void {
     if (!prIdentifier) {
       await respond({
         response_type: "ephemeral",
-        text: "Usage: `/pr nudge <workspace/repo/pr-id>`",
+        text: "Usage: `/pr nudge <owner/repo/pr-number>`",
       });
       return;
     }
@@ -43,7 +43,7 @@ export function registerNudgeCommand(app: App): void {
     }
 
     const { workspaceSlug, repositorySlug, prId } = parseResult.data;
-    const pr = await prService.getPRByBitbucketId(prId, repositorySlug, workspaceSlug);
+    const pr = await prService.getPRByNumber(prId, repositorySlug, workspaceSlug);
 
     if (!pr) {
       await respond({

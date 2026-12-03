@@ -2,8 +2,8 @@ import type { App } from "@slack/bolt";
 import { prisma } from "../db/client.js";
 import { config } from "../config/env.js";
 import { isAdminSlackUser } from "../utils/admin.js";
-import { bitbucketApiService } from "../services/bitbucket-api.service.js";
-import { prService } from "../services/pr.service.js";
+import { githubApiService } from "../services/github-api.service.js";
+import { importOpenPullRequests } from "../github/import.js";
 
 export function registerAdminCommand(app: App): void {
   app.command("/pr", async ({ command, ack, respond }) => {
@@ -31,6 +31,9 @@ export function registerAdminCommand(app: App): void {
         break;
       case "link":
         await handleForceLink(restOfArgs, respond);
+        break;
+      case "link-github":
+        await handleLinkGithub(restOfArgs, respond);
         break;
       case "merge":
         await handleMerge(restOfArgs, respond);
@@ -86,7 +89,7 @@ async function handleUsers(respond: RespondFn): Promise<void> {
 
   const userLines = users.map((u) => {
     const linked = u.slackUserId ? `:white_check_mark: <@${u.slackUserId}>` : ":x: Not linked";
-    return `*${u.displayName}*\n  Email: ${u.bitbucketEmail || "N/A"} | ${linked}`;
+    return `*${u.displayName}*\n  GitHub: ${u.githubLogin || "not linked"} | Email: ${u.bitbucketEmail || "N/A"} | ${linked}`;
   });
 
   const blocks = [
@@ -136,7 +139,7 @@ async function handleForceLink(
       OR: [
         { displayName: { equals: nameOrEmail, mode: "insensitive" } },
         { bitbucketEmail: nameOrEmail },
-        { bitbucketUuid: nameOrEmail },
+        { githubLogin: { equals: nameOrEmail, mode: "insensitive" } },
       ],
     },
   });
@@ -157,6 +160,52 @@ async function handleForceLink(
   await respond({
     response_type: "ephemeral",
     text: `:white_check_mark: Linked *${user.displayName}* to <@${cleanSlackId}>`,
+  });
+}
+
+async function handleLinkGithub(
+  argsStr: string,
+  respond: RespondFn
+): Promise<void> {
+  const [login, who] = parseQuotedArgs(argsStr);
+
+  if (!login || !who) {
+    await respond({
+      response_type: "ephemeral",
+      text: "Usage: `/pr admin link-github <github-login> \"Display Name\"|@slack-user`\nAttaches a GitHub account to an existing tracker user (keeps their Slack link, mute and watcher settings).",
+    });
+    return;
+  }
+
+  const cleanLogin = login.replace(/^@/, "");
+  const slackId = who.startsWith("<@") ? who.replace(/^<@/, "").replace(/>$/, "").split("|")[0] : null;
+
+  const user = await prisma.user.findFirst({
+    where: slackId ? { slackUserId: slackId } : { displayName: { equals: who, mode: "insensitive" } },
+  });
+
+  if (!user) {
+    await respond({ response_type: "ephemeral", text: `:x: No user found matching: ${who}` });
+    return;
+  }
+
+  const holder = await prisma.user.findFirst({
+    where: { githubLogin: { equals: cleanLogin, mode: "insensitive" } },
+  });
+
+  if (holder && holder.id !== user.id) {
+    await respond({
+      response_type: "ephemeral",
+      text: `:warning: GitHub login *${cleanLogin}* already belongs to tracker user *${holder.displayName}*. Merge them instead: \`/pr admin merge "${holder.displayName}" "${user.displayName}"\``,
+    });
+    return;
+  }
+
+  await prisma.user.update({ where: { id: user.id }, data: { githubLogin: cleanLogin } });
+
+  await respond({
+    response_type: "ephemeral",
+    text: `:white_check_mark: GitHub *${cleanLogin}* will be recognised as *${user.displayName}*`,
   });
 }
 
@@ -223,9 +272,30 @@ async function handleMerge(
       data: { actorId: targetUser.id },
     });
 
+    await tx.commitReviewMark.updateMany({
+      where: { reviewerId: sourceUser.id },
+      data: { reviewerId: targetUser.id },
+    });
+
+    await tx.commitReviewMark.updateMany({
+      where: { requestedById: sourceUser.id },
+      data: { requestedById: targetUser.id },
+    });
+
+    await tx.aiReview.updateMany({
+      where: { requestedById: sourceUser.id },
+      data: { requestedById: targetUser.id },
+    });
+
     await tx.user.delete({ where: { id: sourceUser.id } });
 
-    const updateData: Record<string, string> = {};
+    const updateData: Record<string, string | number> = {};
+    if (sourceUser.githubId !== null && targetUser.githubId === null) {
+      updateData.githubId = sourceUser.githubId;
+    }
+    if (sourceUser.githubLogin && !targetUser.githubLogin) {
+      updateData.githubLogin = sourceUser.githubLogin;
+    }
     if (sourceUser.bitbucketUuid && !targetUser.bitbucketUuid) {
       updateData.bitbucketUuid = sourceUser.bitbucketUuid;
     }
@@ -281,35 +351,31 @@ async function handleEvents(respond: RespondFn): Promise<void> {
 }
 
 async function handleInit(respond: RespondFn): Promise<void> {
-  if (!bitbucketApiService.isConfigured()) {
+  if (!githubApiService.isConfigured()) {
     await respond({
       response_type: "ephemeral",
-      text: ":x: Bitbucket API not configured. Set BITBUCKET_WORKSPACE, BITBUCKET_EMAIL, BITBUCKET_API_TOKEN, and BITBUCKET_REPOS in .env",
+      text: ":x: GitHub API not configured. Set GITHUB_TOKEN and GITHUB_REPOS (owner/repo, comma-separated) in .env",
     });
     return;
   }
 
   await respond({
     response_type: "ephemeral",
-    text: `:hourglass: Importing PRs from ${config.bitbucket.repos.length} repositories...`,
+    text: `:hourglass: Importing open PRs from ${config.github.repos.length} GitHub repositories...`,
   });
 
   let totalPRs = 0;
   const results: string[] = [];
 
-  for (const repoSlug of config.bitbucket.repos) {
+  for (const fullName of config.github.repos) {
+    const [owner, repo] = fullName.split("/") as [string, string];
     try {
-      const prs = await bitbucketApiService.getPullRequests(repoSlug);
-
-      for (const pr of prs) {
-        await prService.createOrUpdatePR(pr, config.bitbucket.workspace);
-      }
-
-      totalPRs += prs.length;
-      results.push(`*${repoSlug}*: ${prs.length} PRs`);
+      const count = await importOpenPullRequests(owner, repo);
+      totalPRs += count;
+      results.push(`*${fullName}*: ${count} PRs`);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
-      results.push(`*${repoSlug}*: :x: ${message}`);
+      results.push(`*${fullName}*: :x: ${message}`);
     }
   }
 
@@ -346,9 +412,10 @@ async function showAdminHelp(respond: RespondFn): Promise<void> {
           "`/pr admin stats` - View system statistics\n" +
           "`/pr admin users` - List recent users\n" +
           "`/pr admin link \"Name\" @user` - Link user by display name\n" +
+          "`/pr admin link-github <login> \"Name\"|@user` - Attach a GitHub account to an existing user\n" +
           "`/pr admin merge \"Source\" \"Target\"` - Merge duplicate users\n" +
           "`/pr admin events` - View recent events\n" +
-          "`/pr admin init` - Import open PRs from Bitbucket",
+          "`/pr admin init` - Import open PRs from GitHub",
       },
     },
   ];

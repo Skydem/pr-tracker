@@ -44,8 +44,6 @@ export const config = {
     publicUrl: optionalEnv("PUBLIC_URL", "").replace(/\/+$/, ""),
   },
 
-  webhookSecret: optionalEnv("WEBHOOK_SECRET", ""),
-
   dashboard: {
     staleDays: optionalIntEnv("DASHBOARD_STALE_DAYS", 3),
     hurryAfterHours: optionalIntEnv("DASHBOARD_HURRY_AFTER_HOURS", 24),
@@ -55,26 +53,20 @@ export const config = {
   aiReview: {
     repoPath: optionalEnv("AI_REVIEW_REPO_PATH", "").replace(/\/+$/, ""),
     repositorySlug: optionalEnv("AI_REVIEW_REPOSITORY_SLUG", ""),
-    pluginPath: resolve(optionalEnv("AI_REVIEW_PLUGIN_PATH", "ai-review/code-review-bitbucket")),
-    command: optionalEnv("AI_REVIEW_COMMAND", "/code-review-bitbucket:code-review"),
+    pluginPath: resolve(optionalEnv("AI_REVIEW_PLUGIN_PATH", "ai-review/code-review-github")),
+    command: optionalEnv("AI_REVIEW_COMMAND", "/code-review-github:code-review"),
     claudeBin: optionalEnv("AI_REVIEW_CLAUDE_BIN", "claude"),
-    bitbucketMcpCommand: optionalEnv(
-      "AI_REVIEW_BITBUCKET_MCP_COMMAND",
-      "npx -y @aashari/mcp-server-atlassian-bitbucket"
-    ),
     timeoutMinutes: optionalIntEnv("AI_REVIEW_TIMEOUT_MINUTES", 30),
-    bitbucketEmail: optionalEnv("AI_REVIEW_BITBUCKET_EMAIL", "") || optionalEnv("BITBUCKET_EMAIL", ""),
-    bitbucketApiToken:
-      optionalEnv("AI_REVIEW_BITBUCKET_API_TOKEN", "") || optionalEnv("BITBUCKET_API_TOKEN", ""),
+    githubToken: optionalEnv("AI_REVIEW_GITHUB_TOKEN", "") || optionalEnv("GITHUB_TOKEN", ""),
   },
 
-  bitbucket: {
-    workspace: optionalEnv("BITBUCKET_WORKSPACE", ""),
-    email: optionalEnv("BITBUCKET_EMAIL", ""),
-    apiToken: optionalEnv("BITBUCKET_API_TOKEN", ""),
-    repos: optionalEnv("BITBUCKET_REPOS", "")
+  github: {
+    apiUrl: optionalEnv("GITHUB_API_URL", "https://api.github.com").replace(/\/+$/, ""),
+    token: optionalEnv("GITHUB_TOKEN", ""),
+    webhookSecret: optionalEnv("GITHUB_WEBHOOK_SECRET", ""),
+    repos: optionalEnv("GITHUB_REPOS", "")
       .split(",")
       .map((r) => r.trim())
-      .filter(Boolean),
+      .filter((r) => /^[^/\s]+\/[^/\s]+$/.test(r)),
   },
 };

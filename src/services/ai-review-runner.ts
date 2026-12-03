@@ -4,21 +4,9 @@ import { config } from "../config/env.js";
 export const AI_REVIEW_MODEL = "opus";
 export const AI_REVIEW_EFFORT = "medium";
 
-const ALLOWED_TOOLS = [
-  "Read",
-  "Grep",
-  "Glob",
-  "LS",
-  "Agent",
-  "Task",
-  "Skill",
-  "TodoWrite",
-  "mcp__bitbucketMcp__bb_get",
-  "mcp__bitbucketMcp__bb_post",
-];
+const BASE_ALLOWED_TOOLS = ["Read", "Grep", "Glob", "LS", "Agent", "Task", "Skill", "TodoWrite"];
 
 const DISALLOWED_TOOLS = [
-  "Bash",
   "Edit",
   "Write",
   "MultiEdit",
@@ -40,7 +28,7 @@ const SIGKILL_GRACE_MS = 10_000;
 export interface ReviewTarget {
   workspaceSlug: string;
   repositorySlug: string;
-  bitbucketId: number;
+  number: number;
 }
 
 export type ReviewRunResult =
@@ -69,7 +57,7 @@ export class ClaudeReviewRunner implements ReviewRunner {
     return new Promise((resolve) => {
       const child = spawn(bin, this.buildArgs(target), {
         cwd: config.aiReview.repoPath,
-        env: process.env,
+        env: this.childEnv(),
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       });
@@ -112,15 +100,13 @@ export class ClaudeReviewRunner implements ReviewRunner {
       AI_REVIEW_EFFORT,
       "--plugin-dir",
       config.aiReview.pluginPath,
-      "--mcp-config",
-      this.mcpConfigJson(),
       "--strict-mcp-config",
       "--append-system-prompt",
       HEADLESS_SYSTEM_PROMPT,
       "--output-format",
       "json",
       "--allowedTools",
-      ALLOWED_TOOLS.join(","),
+      this.allowedTools(target).join(","),
       "--disallowedTools",
       DISALLOWED_TOOLS.join(","),
       "--",
@@ -129,26 +115,33 @@ export class ClaudeReviewRunner implements ReviewRunner {
   }
 
   prompt(target: ReviewTarget): string {
-    return `${config.aiReview.command} ${target.workspaceSlug}/${target.repositorySlug}/${target.bitbucketId}`;
+    return `${config.aiReview.command} ${target.workspaceSlug}/${target.repositorySlug}/${target.number}`;
   }
 
-  mcpConfigJson(): string {
-    const [command, ...args] = config.aiReview.bitbucketMcpCommand.trim().split(/\s+/);
+  allowedTools(target: ReviewTarget): string[] {
+    const repo = `${target.workspaceSlug}/${target.repositorySlug}`;
+    const pull = `repos/${repo}/pulls/${target.number}`;
+    return [
+      ...BASE_ALLOWED_TOOLS,
+      `Bash(gh pr view ${target.number} --repo ${repo}:*)`,
+      `Bash(gh pr diff ${target.number} --repo ${repo}:*)`,
+      `Bash(gh api ${pull}:*)`,
+      `Bash(gh api ${pull}/comments:*)`,
+      `Bash(gh api ${pull}/files:*)`,
+      `Bash(gh api ${pull}/commits:*)`,
+      `Bash(gh api ${pull}/reviews:*)`,
+      `Bash(gh api repos/${repo}/issues/${target.number}/comments:*)`,
+    ];
+  }
 
-    return JSON.stringify({
-      mcpServers: {
-        bitbucketMcp: {
-          type: "stdio",
-          command,
-          args,
-          env: {
-            ATLASSIAN_USER_EMAIL: config.aiReview.bitbucketEmail,
-            ATLASSIAN_API_TOKEN: config.aiReview.bitbucketApiToken,
-            BITBUCKET_DEFAULT_WORKSPACE: config.bitbucket.workspace,
-          },
-        },
-      },
-    });
+  childEnv(): NodeJS.ProcessEnv {
+    return {
+      ...process.env,
+      GH_TOKEN: config.aiReview.githubToken,
+      GH_PROMPT_DISABLED: "1",
+      GH_NO_UPDATE_NOTIFIER: "1",
+      GH_SPINNER_DISABLED: "1",
+    };
   }
 
   private interpret(run: {

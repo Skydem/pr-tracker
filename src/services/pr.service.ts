@@ -7,11 +7,7 @@ import type {
   ReviewStatus,
   EventType,
 } from "@prisma/client";
-import type {
-  BitbucketPullRequest,
-  BitbucketUser,
-  BitbucketParticipant,
-} from "../types/bitbucket.types.js";
+import type { GitHubUser, IncomingPullRequest } from "../types/github.types.js";
 
 export interface PRWithReviewers extends PullRequest {
   reviewers: (PRReviewer & { user: { displayName: string; slackUserId: string | null } })[];
@@ -27,153 +23,98 @@ export type MarkReReviewedResult =
   | { ok: false; reason: "NOT_FOUND" | "NOT_REVIEWER" | "NOT_AWAITING_RE_REVIEW" };
 
 export class PRService {
-  async createOrUpdatePR(
-    prData: BitbucketPullRequest,
-    workspaceSlug: string
-  ): Promise<PRWithReviewers> {
-    const author = await userService.findOrCreateUser(
-      prData.author.uuid,
-      null,
-      prData.author.display_name
-    );
+  async createOrUpdatePR(incoming: IncomingPullRequest): Promise<PRWithReviewers> {
+    const author = await userService.findOrCreateGithubUser(incoming.author);
+    const key = {
+      provider: "GITHUB" as const,
+      bitbucketId: incoming.number,
+      repositorySlug: incoming.repo,
+      workspaceSlug: incoming.owner,
+    };
 
     const existingPR = await prisma.pullRequest.findUnique({
-      where: {
-        bitbucketId_repositorySlug_workspaceSlug: {
-          bitbucketId: prData.id,
-          repositorySlug: prData.destination.repository.name,
-          workspaceSlug,
-        },
-      },
+      where: { provider_bitbucketId_repositorySlug_workspaceSlug: key },
     });
 
-    const prState = this.mapPRState(prData.state);
-    const sourceCommitHash = prData.source.commit?.hash ?? null;
+    const fields = {
+      title: incoming.title,
+      sourceBranch: incoming.sourceBranch,
+      destBranch: incoming.destBranch,
+      state: incoming.state,
+      isDraft: incoming.isDraft,
+      url: incoming.url,
+    };
 
     let pr: PullRequest;
 
     if (existingPR) {
       pr = await prisma.pullRequest.update({
         where: { id: existingPR.id },
-        data: {
-          title: prData.title,
-          sourceBranch: prData.source.branch.name,
-          destBranch: prData.destination.branch.name,
-          sourceCommitHash: sourceCommitHash ?? existingPR.sourceCommitHash,
-          state: prState,
-          isDraft: prData.draft ?? existingPR.isDraft,
-          url: prData.links?.html?.href,
-        },
+        data: { ...fields, sourceCommitHash: incoming.headSha || existingPR.sourceCommitHash },
       });
 
       if (
-        sourceCommitHash !== null &&
+        incoming.headSha &&
         existingPR.sourceCommitHash !== null &&
-        existingPR.sourceCommitHash !== sourceCommitHash
+        existingPR.sourceCommitHash !== incoming.headSha
       ) {
-        await this.logEvent(pr.id, "PR_COMMITS_PUSHED", prData.author.uuid, {
+        await this.logEvent(pr.id, "PR_COMMITS_PUSHED", incoming.author.id, {
           from: existingPR.sourceCommitHash,
-          to: sourceCommitHash,
+          to: incoming.headSha,
         });
       }
     } else {
-      pr = await prisma.pullRequest.create({
-        data: {
-          bitbucketId: prData.id,
-          repositorySlug: prData.destination.repository.name,
-          workspaceSlug,
-          title: prData.title,
-          sourceBranch: prData.source.branch.name,
-          destBranch: prData.destination.branch.name,
-          sourceCommitHash,
-          state: prState,
-          isDraft: prData.draft ?? false,
-          url: prData.links?.html?.href,
-          authorId: author.id,
-        },
-      });
+      try {
+        pr = await prisma.pullRequest.create({
+          data: { ...key, ...fields, sourceCommitHash: incoming.headSha || null, authorId: author.id },
+        });
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "P2002") throw error;
+        pr = await prisma.pullRequest.findUniqueOrThrow({
+          where: { provider_bitbucketId_repositorySlug_workspaceSlug: key },
+        });
+      }
     }
 
-    await this.syncReviewers(pr.id, prData.reviewers ?? [], prData.participants);
+    await this.addReviewers(pr.id, incoming.reviewers);
+
+    for (const verdict of incoming.reviewerVerdicts ?? []) {
+      await this.updateReviewerStatus(pr.id, verdict.user.id, verdict.status);
+    }
 
     return this.getPRWithReviewers(pr.id);
   }
 
-  private async syncReviewers(
-    pullRequestId: string,
-    reviewers: BitbucketUser[],
-    participants?: BitbucketParticipant[]
-  ): Promise<void> {
-    const existingReviewers = await prisma.pRReviewer.findMany({
-      where: { pullRequestId },
-      include: { user: true },
-    });
+  async addReviewers(pullRequestId: string, reviewers: GitHubUser[]): Promise<string[]> {
+    if (reviewers.length === 0) return [];
 
-    const users = await Promise.all(
-      reviewers.map((r) =>
-        userService.findOrCreateUser(r.uuid, null, r.display_name)
-      )
-    );
+    const existing = await prisma.pRReviewer.findMany({ where: { pullRequestId } });
+    const existingUserIds = new Set(existing.map((reviewer) => reviewer.userId));
+    const users = await Promise.all(reviewers.map((reviewer) => userService.findOrCreateGithubUser(reviewer)));
+    const added = [...new Set(users.map((user) => user.id))].filter((id) => !existingUserIds.has(id));
 
-    const existingUserIds = new Set(existingReviewers.map((r) => r.userId));
-    const newReviewerUuids = new Set(reviewers.map((r) => r.uuid));
-
-    const newReviewerData = users
-      .filter((u) => !existingUserIds.has(u.id))
-      .map((u) => ({
-        pullRequestId,
-        userId: u.id,
-        status: "PENDING" as const,
-      }));
-
-    if (newReviewerData.length > 0) {
-      await prisma.pRReviewer.createMany({ data: newReviewerData });
+    if (added.length > 0) {
+      await prisma.pRReviewer.createMany({
+        data: added.map((userId) => ({ pullRequestId, userId, status: "PENDING" as const })),
+        skipDuplicates: true,
+      });
     }
 
-    const removedIds = existingReviewers
-      .filter(
-        (er) => er.user.bitbucketUuid && !newReviewerUuids.has(er.user.bitbucketUuid)
-      )
-      .map((er) => er.id);
-
-    if (removedIds.length > 0) {
-      await prisma.pRReviewer.deleteMany({ where: { id: { in: removedIds } } });
-    }
-
-    if (participants) {
-      await this.syncReviewerStatuses(pullRequestId, participants);
-    }
+    return added;
   }
 
-  private async syncReviewerStatuses(
-    pullRequestId: string,
-    participants: BitbucketParticipant[]
-  ): Promise<void> {
-    const reviewerParticipants = participants.filter((p) => p.role === "REVIEWER");
-
-    for (const participant of reviewerParticipants) {
-      const status = this.mapParticipantState(participant.state);
-      await this.updateReviewerStatus(pullRequestId, participant.user.uuid, status);
-    }
-  }
-
-  private mapParticipantState(state: "approved" | "changes_requested" | null): ReviewStatus {
-    switch (state) {
-      case "approved":
-        return "APPROVED";
-      case "changes_requested":
-        return "CHANGES_REQUESTED";
-      default:
-        return "PENDING";
-    }
+  async removeReviewer(pullRequestId: string, githubId: number): Promise<void> {
+    const user = await userService.getUserByGithubId(githubId);
+    if (!user) return;
+    await prisma.pRReviewer.deleteMany({ where: { pullRequestId, userId: user.id } });
   }
 
   async updateReviewerStatus(
     pullRequestId: string,
-    bitbucketUuid: string,
+    githubId: number,
     status: ReviewStatus
   ): Promise<void> {
-    const user = await userService.getUserByBitbucketUuid(bitbucketUuid);
+    const user = await userService.getUserByGithubId(githubId);
     if (!user) return;
 
     await prisma.pRReviewer.updateMany({
@@ -188,10 +129,10 @@ export class PRService {
   async logEvent(
     pullRequestId: string,
     eventType: EventType,
-    actorUuid: string,
+    actorGithubId: number,
     payload?: object
   ): Promise<void> {
-    const actor = await userService.getUserByBitbucketUuid(actorUuid);
+    const actor = await userService.getUserByGithubId(actorGithubId);
     if (!actor) return;
 
     await prisma.pREvent.create({
@@ -224,18 +165,17 @@ export class PRService {
     return pr as PRWithReviewers;
   }
 
-  async getPRByBitbucketId(
-    bitbucketId: number,
+  async getPRByNumber(
+    number: number,
     repositorySlug: string,
     workspaceSlug: string
   ): Promise<PRWithReviewers | null> {
-    const pr = await prisma.pullRequest.findUnique({
+    const pr = await prisma.pullRequest.findFirst({
       where: {
-        bitbucketId_repositorySlug_workspaceSlug: {
-          bitbucketId,
-          repositorySlug,
-          workspaceSlug,
-        },
+        provider: "GITHUB",
+        bitbucketId: number,
+        repositorySlug: { equals: repositorySlug, mode: "insensitive" },
+        workspaceSlug: { equals: workspaceSlug, mode: "insensitive" },
       },
       include: {
         reviewers: {
@@ -427,18 +367,6 @@ export class PRService {
       where: { id: pullRequestId },
       data: { state },
     });
-  }
-
-  private mapPRState(state: string): PRState {
-    switch (state) {
-      case "MERGED":
-        return "MERGED";
-      case "DECLINED":
-      case "SUPERSEDED":
-        return "DECLINED";
-      default:
-        return "OPEN";
-    }
   }
 }
 

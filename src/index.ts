@@ -2,7 +2,7 @@ import pkg from "@slack/bolt";
 const { App } = pkg;
 import express from "express";
 import { config } from "./config/env.js";
-import { createBitbucketWebhookRouter } from "./webhooks/bitbucket.handler.js";
+import { createGitHubWebhookRouter, type RequestWithRawBody } from "./webhooks/github.handler.js";
 import { createDashboardRouter } from "./dashboard/dashboard.router.js";
 import { createActivityApiRouter } from "./api/activity.router.js";
 import { createAuthRouter } from "./auth/auth.router.js";
@@ -35,8 +35,15 @@ async function main() {
   // Separate Express server for HTTP endpoints (webhooks, health)
   const httpServer = express();
   httpServer.set("trust proxy", true);
-  httpServer.use(express.json());
-  httpServer.use("/webhooks/bitbucket", createBitbucketWebhookRouter());
+  httpServer.use(
+    express.json({
+      limit: "25mb",
+      verify: (req, _res, buffer) => {
+        (req as RequestWithRawBody).rawBody = buffer;
+      },
+    })
+  );
+  httpServer.use("/webhooks/github", createGitHubWebhookRouter());
   httpServer.use(attachViewer);
   httpServer.use("/auth", createAuthRouter());
   httpServer.use("/dashboard", createDashboardRouter());
@@ -61,6 +68,13 @@ async function main() {
       : "AI review: disabled (set AI_REVIEW_REPO_PATH to enable)"
   );
 
+  if (!config.github.webhookSecret) {
+    console.warn("GITHUB_WEBHOOK_SECRET is not set: GitHub webhook signatures are NOT verified");
+  }
+  if (!config.github.token) {
+    console.warn("GITHUB_TOKEN is not set: commit tracking, user names and /pr admin init are disabled");
+  }
+
   void commitService
     .backfillOpenPullRequests()
     .then(({ synced, failed }) => {
@@ -76,7 +90,7 @@ async function main() {
 
   httpServer.listen(config.port, () => {
     console.log(`HTTP server running on port ${config.port}`);
-    console.log(`Webhook endpoint: http://localhost:${config.port}/webhooks/bitbucket`);
+    console.log(`Webhook endpoint: http://localhost:${config.port}/webhooks/github`);
     console.log(`Health check: http://localhost:${config.port}/health`);
     console.log(`Dashboard: http://localhost:${config.port}/dashboard`);
   });

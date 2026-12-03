@@ -4,7 +4,7 @@ _metadata:
 
 display_information:
   name: PR Tracker
-  description: Track Bitbucket PRs and get Slack notifications for code reviews
+  description: Track GitHub PRs and get Slack notifications for code reviews
   background_color: "#0052CC"
 
 features:

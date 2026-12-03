@@ -11,7 +11,7 @@ import {
   mockDbPRs,
   mockDbReviewers,
   createPRWithReviewers,
-} from "../fixtures/bitbucket-payloads.js";
+} from "../fixtures/github-payloads.js";
 
 // =============================================================================
 // Mock Setup
@@ -19,7 +19,7 @@ import {
 
 vi.mock("../../src/services/pr.service.js", () => ({
   prService: {
-    getPRByBitbucketId: vi.fn(),
+    getPRByNumber: vi.fn(),
     getPRsAwaitingReview: vi.fn(),
     getUserPRs: vi.fn(),
     getReviewersWithStatus: vi.fn(),
@@ -131,7 +131,7 @@ describe("Slack Commands - /pr status", () => {
       ]
     );
 
-    vi.mocked(prService.getPRByBitbucketId).mockResolvedValueOnce(mockPR);
+    vi.mocked(prService.getPRByNumber).mockResolvedValueOnce(mockPR);
 
     const ctx = await mockApp.runCommand("status acme-corp/backend-api/42");
 
@@ -163,7 +163,7 @@ describe("Slack Commands - /pr status", () => {
   });
 
   it("should show error when PR not found", async () => {
-    vi.mocked(prService.getPRByBitbucketId).mockResolvedValueOnce(null);
+    vi.mocked(prService.getPRByNumber).mockResolvedValueOnce(null);
 
     const ctx = await mockApp.runCommand("status acme-corp/backend-api/999");
 
@@ -253,7 +253,7 @@ describe("Slack Commands - /pr my-reviews", () => {
 
     expect(ctx.respond).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: expect.stringContaining("haven't linked"),
+        text: expect.stringContaining("link-github"),
       })
     );
   });
@@ -363,7 +363,7 @@ describe("Slack Commands - /pr nudge", () => {
       { reviewer: { ...mockDbReviewers.pr42Reviewer2, status: "PENDING" }, user: mockDbUsers.reviewer2 },
     ]);
 
-    vi.mocked(prService.getPRByBitbucketId).mockResolvedValueOnce(mockPR);
+    vi.mocked(prService.getPRByNumber).mockResolvedValueOnce(mockPR);
     vi.mocked(notificationService.nudgeReviewers).mockResolvedValueOnce(2);
 
     const ctx = await mockApp.runCommand("nudge acme-corp/backend-api/42", mockDbUsers.author.slackUserId!);
@@ -381,7 +381,7 @@ describe("Slack Commands - /pr nudge", () => {
 
     const mockPR = createPRWithReviewers(mockDbPRs.openPR, mockDbUsers.author, []);
 
-    vi.mocked(prService.getPRByBitbucketId).mockResolvedValueOnce(mockPR);
+    vi.mocked(prService.getPRByNumber).mockResolvedValueOnce(mockPR);
     vi.mocked(notificationService.nudgeReviewers).mockResolvedValueOnce(0);
 
     const ctx = await mockApp.runCommand("nudge acme-corp/backend-api/42", mockDbUsers.author.slackUserId!);
@@ -400,7 +400,7 @@ describe("Slack Commands - /pr nudge", () => {
 
     expect(ctx.respond).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: expect.stringContaining("haven't linked"),
+        text: expect.stringContaining("link-github"),
       })
     );
     expect(notificationService.nudgeReviewers).not.toHaveBeenCalled();
@@ -544,7 +544,7 @@ describe("Slack Commands - PR with Multiple Status Combinations", () => {
         }))
       );
 
-      vi.mocked(prService.getPRByBitbucketId).mockResolvedValueOnce(mockPR);
+      vi.mocked(prService.getPRByNumber).mockResolvedValueOnce(mockPR);
 
       const ctx = await mockApp.runCommand("status acme-corp/backend-api/42");
 
@@ -581,7 +581,7 @@ describe("Slack Commands - /pr mute and /pr unmute", () => {
 
       expect(ctx.respond).toHaveBeenCalledWith(
         expect.objectContaining({
-          text: expect.stringContaining("haven't linked"),
+          text: expect.stringContaining("link-github"),
         })
       );
     });
@@ -634,7 +634,7 @@ describe("Slack Commands - /pr mute and /pr unmute", () => {
 
       expect(ctx.respond).toHaveBeenCalledWith(
         expect.objectContaining({
-          text: expect.stringContaining("haven't linked"),
+          text: expect.stringContaining("link-github"),
         })
       );
     });

@@ -111,7 +111,7 @@ function requestCommitReviewControl(pr: BoardPullRequest, now: Date): string {
     <div class="caps muted">From which commit to the latest</div>
     <div class="rr-list rr-commits">${commitOptions}</div>
     <div class="small muted">Commits pushed later are added to the request until the reviewer marks it reviewed.</div>
-    <div class="rr-link-row"><input class="rr-link mono" type="text" readonly data-rr-link value="${escapeHtml(newestFirst[0]!.linkToHead)}" aria-label="Bitbucket link to the selected commits"><button type="button" class="rr-cancel" data-rr-copy>Copy link</button></div>
+    <div class="rr-link-row"><input class="rr-link mono" type="text" readonly data-rr-link value="${escapeHtml(newestFirst[0]!.linkToHead)}" aria-label="GitHub link to the selected commits"><button type="button" class="rr-cancel" data-rr-copy>Copy link</button></div>
     <div class="caps muted">Who should look at them</div>
     <label class="rr-option rr-all"><input type="checkbox" data-rr-all>Select all</label>
     <div class="rr-list">${reviewerOptions(pr)}</div>
@@ -334,7 +334,7 @@ function linkReviewBox(viewer: Viewer | null): string {
 
   return `<form class="link-box" data-link-form>
   <span class="caps muted">Reviewed from a link?</span>
-  <input class="link-input mono" type="url" name="link" required placeholder="Paste a Bitbucket commit or PR diff link" aria-label="Bitbucket commit or pull request diff link">
+  <input class="link-input mono" type="url" name="link" required placeholder="Paste a GitHub commit or PR commit-range link" aria-label="GitHub commit or pull request commit-range link">
   <button type="submit" class="rr-trigger">Mark reviewed</button>
   <span class="small link-result" data-link-result hidden></span>
 </form>`;
@@ -630,7 +630,7 @@ ${linkReviewBox(input.viewer)}
   document.addEventListener("click", function (event) {
     var aiBtn = event.target.closest("[data-ai-review]");
     if (aiBtn) {
-      var confirmed = window.confirm("Request an AI code review? It posts one review comment on the pull request in Bitbucket, and each pull request gets one review.");
+      var confirmed = window.confirm("Request an AI code review? It posts review comments on the pull request in GitHub, and each pull request gets one review.");
       if (!confirmed) return;
       aiBtn.disabled = true;
       aiBtn.textContent = "Requesting…";

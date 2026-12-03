@@ -2,6 +2,12 @@ import { prisma } from "../db/client.js";
 import type { User } from "@prisma/client";
 import type { App } from "@slack/bolt";
 import { findBestMatch } from "../utils/fuzzy-match.js";
+import { githubApiService } from "./github-api.service.js";
+import type { GitHubUser, GitHubUserProfile } from "../types/github.types.js";
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "P2002";
+}
 
 interface SlackMember {
   id: string;
@@ -25,101 +31,127 @@ export class UserService {
     this.slackApp = app;
   }
 
-  async findOrCreateUser(
-    bitbucketUuid: string,
-    email: string | null,
-    displayName: string
-  ): Promise<User> {
-    let user = await prisma.user.findFirst({
-      where: {
-        OR: [
-          { bitbucketUuid },
-          ...(email ? [{ bitbucketEmail: email }] : []),
-        ],
-      },
-    });
-
-    if (user) {
-      if (!user.bitbucketUuid || !user.bitbucketEmail) {
-        user = await prisma.user.update({
-          where: { id: user.id },
-          data: {
-            bitbucketUuid: user.bitbucketUuid ?? bitbucketUuid,
-            bitbucketEmail: user.bitbucketEmail ?? email,
-            displayName,
-          },
-        });
-      }
-
-      if (!user.slackUserId) {
-        user = await this.tryAutoLinkByName(user);
-      }
-
-      return user;
+  async findOrCreateGithubUser(githubUser: GitHubUser): Promise<User> {
+    const known = await prisma.user.findUnique({ where: { githubId: githubUser.id } });
+    if (known) {
+      const refreshed =
+        known.githubLogin === githubUser.login
+          ? known
+          : await prisma.user.update({ where: { id: known.id }, data: { githubLogin: githubUser.login } });
+      return refreshed.slackUserId ? refreshed : this.tryAutoLinkByName(refreshed);
     }
 
-    const newUser = await prisma.user.create({
-      data: {
-        bitbucketUuid,
-        bitbucketEmail: email,
-        displayName,
-      },
+    const preLinked = await prisma.user.findFirst({
+      where: { githubLogin: { equals: githubUser.login, mode: "insensitive" }, githubId: null },
     });
+    if (preLinked) {
+      return prisma.user.update({
+        where: { id: preLinked.id },
+        data: { githubId: githubUser.id, githubLogin: githubUser.login },
+      });
+    }
 
-    return this.tryAutoLinkByName(newUser);
+    const profile = await this.fetchProfile(githubUser.login);
+    const displayName = profile?.name?.trim() || githubUser.login;
+    const email = profile?.email?.trim() || null;
+
+    const existing = await this.findUnlinkedExistingUser(displayName, githubUser.login, email);
+    if (existing) {
+      console.log(`[AutoLink] Attached GitHub user "${githubUser.login}" to existing user "${existing.displayName}"`);
+      try {
+        return await prisma.user.update({
+          where: { id: existing.id },
+          data: { githubId: githubUser.id, githubLogin: githubUser.login },
+        });
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+        return prisma.user.findUniqueOrThrow({ where: { githubId: githubUser.id } });
+      }
+    }
+
+    try {
+      const created = await prisma.user.create({
+        data: {
+          githubId: githubUser.id,
+          githubLogin: githubUser.login,
+          bitbucketEmail: email && !(await this.isEmailTaken(email)) ? email : null,
+          displayName,
+        },
+      });
+      return this.tryAutoLinkByName(created);
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      return prisma.user.findUniqueOrThrow({ where: { githubId: githubUser.id } });
+    }
   }
 
-  async linkSlackUser(
-    bitbucketIdentifier: string,
-    slackUserId: string
-  ): Promise<User | null> {
-    const user = await prisma.user.findFirst({
-      where: {
-        OR: [
-          { bitbucketUuid: bitbucketIdentifier },
-          { bitbucketEmail: bitbucketIdentifier },
-        ],
-      },
-    });
+  async rememberEmail(githubId: number, email: string): Promise<void> {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized || normalized.endsWith("@users.noreply.github.com")) return;
 
-    if (!user) {
+    const user = await prisma.user.findUnique({ where: { githubId } });
+    if (!user || user.bitbucketEmail) return;
+    if (await this.isEmailTaken(normalized)) return;
+
+    await prisma.user.update({ where: { id: user.id }, data: { bitbucketEmail: normalized } });
+
+    if (!user.slackUserId) {
+      await this.tryLinkByEmail(user.id, normalized);
+    }
+  }
+
+  private async tryLinkByEmail(userId: string, email: string): Promise<void> {
+    if (!this.slackApp) return;
+    try {
+      const result = await this.slackApp.client.users.lookupByEmail({ email });
+      const slackUserId = result.user?.id;
+      if (!slackUserId || (await prisma.user.findUnique({ where: { slackUserId } }))) return;
+      await prisma.user.update({ where: { id: userId }, data: { slackUserId } });
+    } catch {
+      return;
+    }
+  }
+
+  private async isEmailTaken(email: string): Promise<boolean> {
+    const owner = await prisma.user.findFirst({
+      where: { bitbucketEmail: { equals: email, mode: "insensitive" } },
+      select: { id: true },
+    });
+    return owner !== null;
+  }
+
+  private async fetchProfile(login: string): Promise<GitHubUserProfile | null> {
+    if (!githubApiService.hasCredentials()) return null;
+    try {
+      return await githubApiService.getUserProfile(login);
+    } catch (error) {
+      console.error(`[UserService] Failed to fetch GitHub profile for ${login}:`, error);
       return null;
     }
-
-    return prisma.user.update({
-      where: { id: user.id },
-      data: { slackUserId },
-    });
   }
 
-  async resolveSlackUserId(bitbucketUuid: string): Promise<string | null> {
-    const user = await prisma.user.findUnique({
-      where: { bitbucketUuid },
+  private async findUnlinkedExistingUser(
+    displayName: string,
+    login: string,
+    email: string | null
+  ): Promise<User | null> {
+    const candidates = await prisma.user.findMany({ where: { githubId: null, githubLogin: null } });
+    if (candidates.length === 0) return null;
+
+    if (email) {
+      const byEmail = candidates.find((user) => user.bitbucketEmail?.toLowerCase() === email.toLowerCase());
+      if (byEmail) return byEmail;
+    }
+
+    const exact = candidates.find((user) => {
+      const name = user.displayName.toLowerCase();
+      return name === displayName.toLowerCase() || name === login.toLowerCase();
     });
+    if (exact) return exact;
 
-    if (user?.slackUserId) {
-      return user.slackUserId;
-    }
+    if (displayName === login) return null;
 
-    if (user?.bitbucketEmail && this.slackApp) {
-      try {
-        const result = await this.slackApp.client.users.lookupByEmail({
-          email: user.bitbucketEmail,
-        });
-
-        if (result.user?.id) {
-          await prisma.user.update({
-            where: { id: user.id },
-            data: { slackUserId: result.user.id },
-          });
-          return result.user.id;
-        }
-      } catch {
-        return null;
-      }
-    }
-
-    return null;
+    return findBestMatch(displayName, candidates, (user) => user.displayName, 0.8)?.item ?? null;
   }
 
   async findBySlackIdentity(
@@ -159,9 +191,9 @@ export class UserService {
     });
   }
 
-  async getUserByBitbucketUuid(bitbucketUuid: string): Promise<User | null> {
+  async getUserByGithubId(githubId: number): Promise<User | null> {
     return prisma.user.findUnique({
-      where: { bitbucketUuid },
+      where: { githubId },
     });
   }
 

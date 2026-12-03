@@ -29,7 +29,7 @@ export class AiReviewService {
   constructor(private readonly runner: ReviewRunner = new ClaudeReviewRunner()) {}
 
   isEnabled(): boolean {
-    return config.aiReview.repoPath !== "";
+    return config.aiReview.repoPath !== "" && config.aiReview.githubToken !== "";
   }
 
   isEnabledFor(repositorySlug: string): boolean {
@@ -124,7 +124,7 @@ export class AiReviewService {
     const result = await this.runner.run({
       workspaceSlug: review.pullRequest.workspaceSlug,
       repositorySlug: review.pullRequest.repositorySlug,
-      bitbucketId: review.pullRequest.bitbucketId,
+      number: review.pullRequest.bitbucketId,
     });
 
     await this.finish(review, result);

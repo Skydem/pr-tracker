@@ -14,7 +14,7 @@ const repo = { workspace: "shiplink", repo: "shiplink" };
 describe("parseCommitLink", () => {
   it("parses a single commit link", () => {
     expect(
-      parseCommitLink("https://bitbucket.org/shiplink/shiplink/commits/3ef7f6855d8b8c3238d0ee8b09b3f81c408e5ef3")
+      parseCommitLink("https://github.com/shiplink/shiplink/commit/3ef7f6855d8b8c3238d0ee8b09b3f81c408e5ef3")
     ).toEqual({
       kind: "commit",
       workspace: "shiplink",
@@ -24,9 +24,9 @@ describe("parseCommitLink", () => {
     });
   });
 
-  it("parses a pull request diff range with the newest commit first", () => {
+  it("parses a pull request commit range as base..head", () => {
     expect(
-      parseCommitLink("https://bitbucket.org/shiplink/shiplink/pull-requests/2088/diff/71648c9433d4..2d4f2de3c137")
+      parseCommitLink("https://github.com/shiplink/shiplink/pull/2088/files/2d4f2de3c137..71648c9433d4")
     ).toEqual({
       kind: "range",
       workspace: "shiplink",
@@ -37,8 +37,23 @@ describe("parseCommitLink", () => {
     });
   });
 
+  it("accepts the new changes view and three-dot ranges", () => {
+    expect(
+      parseCommitLink("https://github.com/shiplink/shiplink/pull/2088/changes/2d4f2de3c137...71648c9433d4")
+    ).toMatchObject({ kind: "range", prId: 2088, headHash: "71648c9433d4", baseHash: "2d4f2de3c137" });
+  });
+
+  it("parses a compare link without a pull request number", () => {
+    expect(parseCommitLink("https://github.com/shiplink/shiplink/compare/2d4f2de3c137...71648c9433d4")).toMatchObject({
+      kind: "range",
+      prId: null,
+      headHash: "71648c9433d4",
+      baseHash: "2d4f2de3c137",
+    });
+  });
+
   it("parses a commit inside a pull request", () => {
-    expect(parseCommitLink("https://bitbucket.org/shiplink/shiplink/pull-requests/2088/commits/71648c9433d4")).toMatchObject({
+    expect(parseCommitLink("https://github.com/shiplink/shiplink/pull/2088/commits/71648c9433d4")).toMatchObject({
       kind: "commit",
       prId: 2088,
       hash: "71648c9433d4",
@@ -46,16 +61,16 @@ describe("parseCommitLink", () => {
   });
 
   it("accepts Slack-escaped links and trailing fragments", () => {
-    expect(parseCommitLink("<https://bitbucket.org/shiplink/shiplink/commits/3ef7f6855d8b#chg-file|label>")).toMatchObject({
+    expect(parseCommitLink("<https://github.com/shiplink/shiplink/commit/3ef7f6855d8b#diff-abc|label>")).toMatchObject({
       kind: "commit",
       hash: "3ef7f6855d8b",
     });
   });
 
-  it("rejects links that are not Bitbucket commits", () => {
-    expect(parseCommitLink("https://github.com/shiplink/shiplink/commits/3ef7f6855d8b")).toBeNull();
-    expect(parseCommitLink("https://bitbucket.org/shiplink/shiplink/pull-requests/2088")).toBeNull();
-    expect(parseCommitLink("https://bitbucket.org/shiplink/shiplink/commits/abc")).toBeNull();
+  it("rejects links that are not GitHub commits", () => {
+    expect(parseCommitLink("https://bitbucket.org/shiplink/shiplink/commits/3ef7f6855d8b")).toBeNull();
+    expect(parseCommitLink("https://github.com/shiplink/shiplink/pull/2088")).toBeNull();
+    expect(parseCommitLink("https://github.com/shiplink/shiplink/commit/abc")).toBeNull();
     expect(parseCommitLink("not a link")).toBeNull();
   });
 });
@@ -91,15 +106,15 @@ describe("linkForCommitSpan", () => {
   const oldest = { hash: "aaaa1111aaaa1111aaaa", parentHash: "bace0000bace0000bace" };
   const head = { hash: "cccc3333cccc3333cccc", parentHash: "bbbb2222bbbb2222bbbb" };
 
-  it("links a single commit by its full hash", () => {
+  it("links a single commit inside its pull request by its full hash", () => {
     expect(linkForCommitSpan(repo, 2088, head, head)).toBe(
-      "https://bitbucket.org/shiplink/shiplink/commits/cccc3333cccc3333cccc"
+      "https://github.com/shiplink/shiplink/pull/2088/commits/cccc3333cccc3333cccc"
     );
   });
 
-  it("links a range as head..parent-of-oldest, like Bitbucket does", () => {
+  it("links a range as parent-of-oldest..head with full hashes", () => {
     expect(linkForCommitSpan(repo, 2088, oldest, head)).toBe(
-      "https://bitbucket.org/shiplink/shiplink/pull-requests/2088/diff/cccc3333cccc..bace0000bace"
+      "https://github.com/shiplink/shiplink/pull/2088/files/bace0000bace0000bace..cccc3333cccc3333cccc"
     );
   });
 
@@ -156,8 +171,8 @@ describe("repoRefOf", () => {
   it("prefers the URL slug over the display name", () => {
     expect(
       repoRefOf({
-        url: "https://bitbucket.org/shiplink/shiplink/pull-requests/2088",
-        workspaceSlug: "shiplink",
+        url: "https://github.com/Shiplink/shiplink/pull/2088",
+        workspaceSlug: "Shiplink",
         repositorySlug: "Shiplink",
       })
     ).toEqual({ workspace: "shiplink", repo: "shiplink" });

@@ -15,7 +15,7 @@ const LISTED_COMMIT_LIMIT = 8;
 const SUMMARY_CHARS = 80;
 
 const NOT_LINKED_MESSAGE =
-  "You haven't linked your Bitbucket account yet. Use `/pr link <your-bitbucket-email>` first.";
+  "You haven't been matched to a GitHub account yet. Ask an admin to run `/pr admin link-github <your-github-login> @you`.";
 
 interface SubmitValue {
   pullRequestId: string;
@@ -41,7 +41,7 @@ export function registerReviewCommand(app: App): void {
     if (!link) {
       await respond({
         response_type: "ephemeral",
-        text: "Usage: `/pr review <bitbucket commit or PR diff link> [pr-number]`",
+        text: "Usage: `/pr review <github commit or PR commit-range link> [pr-number]`",
       });
       return;
     }
@@ -78,7 +78,7 @@ export function registerReviewCommand(app: App): void {
     if (pr.reviewers.length === 0) {
       await respond({
         response_type: "ephemeral",
-        text: `#${pr.bitbucketId} has no reviewers yet. Add them in Bitbucket first.`,
+        text: `#${pr.bitbucketId} has no reviewers yet. Request them on GitHub first.`,
       });
       return;
     }

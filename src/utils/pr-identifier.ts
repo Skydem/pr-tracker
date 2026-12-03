@@ -15,7 +15,7 @@ export function parsePRIdentifier(identifier: string): ParseResult {
 
   const parts = identifier.split("/");
   if (parts.length !== 3) {
-    return { success: false, error: "Invalid format. Use: `workspace/repo/pr-id`" };
+    return { success: false, error: "Invalid format. Use: `owner/repo/pr-number`" };
   }
 
   const [workspaceSlug, repositorySlug, prIdStr] = parts;

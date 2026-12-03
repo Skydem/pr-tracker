@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { createBitbucketWebhookRouter } from "../src/webhooks/bitbucket.handler.js";
-import type { Request, Response } from "express";
+import crypto from "crypto";
+import type { Response } from "express";
 
 vi.mock("../src/config/env.js", () => ({
   config: {
-    webhookSecret: "",
+    github: { webhookSecret: "", repos: [] as string[], token: "", apiUrl: "https://api.github.com" },
   },
 }));
 
@@ -12,17 +12,19 @@ vi.mock("../src/services/pr.service.js", () => ({
   prService: {
     createOrUpdatePR: vi.fn(),
     logEvent: vi.fn(),
-    getPRByBitbucketId: vi.fn(),
+    getPRByNumber: vi.fn().mockResolvedValue(null),
     updateReviewerStatus: vi.fn(),
     updatePRState: vi.fn(),
     getPRWithReviewers: vi.fn(),
+    addReviewers: vi.fn().mockResolvedValue([]),
+    removeReviewer: vi.fn(),
   },
 }));
 
 vi.mock("../src/services/user.service.js", () => ({
   userService: {
-    findOrCreateUser: vi.fn(),
-    getUserByBitbucketUuid: vi.fn().mockResolvedValue(null),
+    findOrCreateGithubUser: vi.fn(),
+    getUserByGithubId: vi.fn().mockResolvedValue(null),
   },
 }));
 
@@ -37,228 +39,351 @@ vi.mock("../src/services/notification.service.js", () => ({
   notificationService: {
     notifyReviewersOnPRCreated: vi.fn(),
     notifyReviewersOnPRUpdated: vi.fn(),
+    notifyReviewersOnRequestExtended: vi.fn(),
+    notifyReviewersOnReReviewRequested: vi.fn(),
+    notifyAddedReviewers: vi.fn(),
     notifyAuthorOnChangesRequested: vi.fn(),
     notifyAuthorOnAllApproved: vi.fn(),
-    notifyAuthorOnComment: vi.fn(),
   },
 }));
 
+vi.mock("../src/services/comment-debouncer.service.js", () => ({
+  commentDebouncer: { bufferComment: vi.fn() },
+}));
+
+vi.mock("../src/github/import.js", () => ({
+  importPullRequest: vi.fn().mockResolvedValue(null),
+}));
+
+import { config } from "../src/config/env.js";
+import { prisma } from "../src/db/client.js";
 import { prService } from "../src/services/pr.service.js";
 import { userService } from "../src/services/user.service.js";
+import { commitService } from "../src/services/commit.service.js";
 import { notificationService } from "../src/services/notification.service.js";
+import { commentDebouncer } from "../src/services/comment-debouncer.service.js";
+import { importPullRequest } from "../src/github/import.js";
+import {
+  createGitHubWebhookRouter,
+  handleGitHubEvent,
+  verifyGitHubSignature,
+} from "../src/webhooks/github.handler.js";
+import {
+  createPullRequest,
+  issueCommentEvent,
+  pullRequestEvent,
+  reviewCommentEvent,
+  reviewEvent,
+  testUsers,
+} from "./fixtures/github-payloads.js";
 
-describe("Bitbucket Webhook Handler", () => {
-  let router: ReturnType<typeof createBitbucketWebhookRouter>;
+const storedPR = {
+  id: "pr-42",
+  provider: "GITHUB",
+  bitbucketId: 42,
+  repositorySlug: "backend-api",
+  workspaceSlug: "acme-corp",
+  title: "Add user authentication module",
+  authorId: "u-author",
+  createdAt: new Date("2024-01-01T00:00:00Z"),
+  reviewers: [] as { userId: string; status: string }[],
+  author: { displayName: "John Developer", slackUserId: "U_JOHN" },
+};
 
-  const mockPayload = {
-    actor: {
-      display_name: "Test Actor",
-      uuid: "actor-uuid",
-      nickname: "testactor",
-      type: "user",
-      account_id: "account-1",
-    },
-    repository: {
-      name: "test-repo",
-      full_name: "workspace/test-repo",
-      uuid: "repo-uuid",
-      workspace: {
-        slug: "workspace",
-        name: "Workspace",
-        uuid: "ws-uuid",
-      },
-    },
-    pullrequest: {
-      id: 123,
-      title: "Test PR",
-      description: "Test description",
-      state: "OPEN",
-      source: {
-        branch: { name: "feature" },
-        repository: {
-          name: "test-repo",
-          full_name: "workspace/test-repo",
-          uuid: "repo-uuid",
-          workspace: { slug: "workspace", name: "Workspace", uuid: "ws-uuid" },
-        },
-      },
-      destination: {
-        branch: { name: "main" },
-        repository: {
-          name: "test-repo",
-          full_name: "workspace/test-repo",
-          uuid: "repo-uuid",
-          workspace: { slug: "workspace", name: "Workspace", uuid: "ws-uuid" },
-        },
-      },
-      author: {
-        display_name: "Author",
-        uuid: "author-uuid",
-        nickname: "author",
-        type: "user",
-        account_id: "account-2",
-      },
-      reviewers: [],
-      links: { html: { href: "https://example.com/pr/123" } },
-      created_on: "2024-01-01T00:00:00Z",
-      updated_on: "2024-01-01T00:00:00Z",
-    },
-  };
+const usersByGithubId: Record<number, { id: string; displayName: string }> = {
+  [testUsers.author.id]: { id: "u-author", displayName: "John Developer" },
+  [testUsers.reviewer1.id]: { id: "u-sarah", displayName: "Sarah Reviewer" },
+  [testUsers.reviewer2.id]: { id: "u-mike", displayName: "Mike Tech Lead" },
+  [testUsers.bot.id]: { id: "u-bot", displayName: "coderabbitai[bot]" },
+};
 
-  const mockPR = {
-    id: "pr-1",
-    bitbucketId: 123,
-    repositorySlug: "test-repo",
-    workspaceSlug: "workspace",
-    title: "Test PR",
-    sourceBranch: "feature",
-    destBranch: "main",
-    state: "OPEN",
-    url: "https://example.com/pr/123",
-    authorId: "author-1",
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    reviewers: [],
-    author: { displayName: "Author", slackUserId: "slack-author" },
-  };
-
+describe("GitHub webhook handler", () => {
   beforeEach(() => {
-    router = createBitbucketWebhookRouter();
-    vi.clearAllMocks();
+    config.github.webhookSecret = "";
+    config.github.repos = [];
+    vi.mocked(userService.findOrCreateGithubUser).mockImplementation(
+      async (user) => ({ ...usersByGithubId[user.id]!, githubId: user.id }) as never
+    );
+    vi.mocked(prService.createOrUpdatePR).mockResolvedValue(storedPR as never);
+    vi.mocked(prService.getPRWithReviewers).mockResolvedValue(storedPR as never);
+    vi.mocked(prService.getPRByNumber).mockResolvedValue(null);
+  });
 
-    vi.mocked(prService.createOrUpdatePR).mockResolvedValue(mockPR as never);
-    vi.mocked(prService.getPRByBitbucketId).mockResolvedValue(mockPR as never);
-    vi.mocked(prService.getPRWithReviewers).mockResolvedValue(mockPR as never);
-    vi.mocked(userService.findOrCreateUser).mockResolvedValue({
-      id: "user-1",
-      bitbucketUuid: "actor-uuid",
-      bitbucketEmail: null,
-      slackUserId: null,
-      displayName: "Test Actor",
-      createdAt: new Date(),
-      updatedAt: new Date(),
+  describe("signature", () => {
+    const body = Buffer.from('{"zen":"Keep it logically awesome.","hook_id":1}');
+
+    it("accepts anything while no secret is configured", () => {
+      expect(verifyGitHubSignature(body, undefined)).toBe(true);
+    });
+
+    it("checks X-Hub-Signature-256 against the raw body", () => {
+      config.github.webhookSecret = "s3cret";
+      const good = `sha256=${crypto.createHmac("sha256", "s3cret").update(body).digest("hex")}`;
+
+      expect(verifyGitHubSignature(body, good)).toBe(true);
+      expect(verifyGitHubSignature(body, good.replace(/.$/, "0"))).toBe(false);
+      expect(verifyGitHubSignature(body, undefined)).toBe(false);
+      expect(verifyGitHubSignature(Buffer.from(body.toString() + " "), good)).toBe(false);
+    });
+
+    it("rejects a delivery with a bad signature with 401", async () => {
+      config.github.webhookSecret = "s3cret";
+      const router = createGitHubWebhookRouter();
+      const layer = (router as unknown as { stack: { route: { stack: { handle: Function }[] } }[] }).stack[0]!;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Response;
+
+      await layer.route.stack[0]!.handle(
+        { rawBody: body, body: JSON.parse(body.toString()), headers: { "x-hub-signature-256": "sha256=00", "x-github-event": "ping" } },
+        res
+      );
+
+      expect(res.status).toHaveBeenCalledWith(401);
     });
   });
 
-  async function simulateWebhook(eventType: string, payload: object) {
-    const req = {
-      headers: {
-        "x-event-key": eventType,
-      },
-      body: payload,
-    } as unknown as Request;
+  it("answers ping without touching anything", async () => {
+    await handleGitHubEvent("ping", { zen: "hi" });
+    expect(prService.createOrUpdatePR).not.toHaveBeenCalled();
+  });
 
-    const res = {
-      status: vi.fn().mockReturnThis(),
-      json: vi.fn(),
-    } as unknown as Response;
+  it("ignores repositories outside GITHUB_REPOS", async () => {
+    config.github.repos = ["acme-corp/frontend"];
+    await handleGitHubEvent("pull_request", pullRequestEvent("opened"));
+    expect(prService.createOrUpdatePR).not.toHaveBeenCalled();
+  });
 
-    const handlers = (router as { stack: { route?: { path: string; stack: { handle: (req: Request, res: Response) => Promise<void> }[] } }[] }).stack;
-    const postHandler = handlers.find((layer) => layer.route?.path === "/");
+  it("matches GITHUB_REPOS case-insensitively", async () => {
+    config.github.repos = ["Acme-Corp/Backend-API"];
+    await handleGitHubEvent("pull_request", pullRequestEvent("opened"));
+    expect(prService.createOrUpdatePR).toHaveBeenCalled();
+  });
 
-    if (postHandler?.route?.stack[0]) {
-      await postHandler.route.stack[0].handle(req, res);
-    }
+  describe("pull_request", () => {
+    it("opened: stores the PR, syncs commits, logs creation and notifies reviewers", async () => {
+      await handleGitHubEvent("pull_request", pullRequestEvent("opened"));
 
-    return res;
-  }
-
-  describe("pullrequest:created", () => {
-    it("should create PR and notify reviewers", async () => {
-      const res = await simulateWebhook("pullrequest:created", mockPayload);
-
-      expect(userService.findOrCreateUser).toHaveBeenCalled();
-      expect(prService.createOrUpdatePR).toHaveBeenCalled();
-      expect(prService.logEvent).toHaveBeenCalledWith(
-        "pr-1",
-        "PR_CREATED",
-        "actor-uuid",
-        expect.any(Object)
-      );
+      const incoming = vi.mocked(prService.createOrUpdatePR).mock.calls[0]![0];
+      expect(incoming).toMatchObject({
+        number: 42,
+        owner: "acme-corp",
+        repo: "backend-api",
+        state: "OPEN",
+        headSha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+        reviewers: [testUsers.reviewer1, testUsers.reviewer2],
+      });
+      expect(commitService.syncCommitsSafely).toHaveBeenCalledWith("pr-42");
+      expect(prService.logEvent).toHaveBeenCalledWith("pr-42", "PR_CREATED", testUsers.author.id, expect.anything());
       expect(notificationService.notifyReviewersOnPRCreated).toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(200);
     });
-  });
 
-  describe("pullrequest:updated", () => {
-    it("should update PR and notify reviewers who requested changes", async () => {
-      const res = await simulateWebhook("pullrequest:updated", mockPayload);
+    it("synchronize: treats it as a push and pings reviewers who asked for changes", async () => {
+      await handleGitHubEvent(
+        "pull_request",
+        pullRequestEvent("synchronize", createPullRequest({ head: { ref: "feature/user-auth", sha: "bbbb" } }))
+      );
+
+      expect(vi.mocked(prService.createOrUpdatePR).mock.calls[0]![0].headSha).toBe("bbbb");
+      expect(prService.logEvent).toHaveBeenCalledWith("pr-42", "PR_UPDATED", testUsers.author.id);
+      expect(notificationService.notifyReviewersOnPRUpdated).toHaveBeenCalled();
+    });
+
+    it("edited: updates the PR without telling reviewers to re-review", async () => {
+      await handleGitHubEvent("pull_request", pullRequestEvent("edited"));
 
       expect(prService.createOrUpdatePR).toHaveBeenCalled();
-      expect(prService.logEvent).toHaveBeenCalledWith(
-        "pr-1",
-        "PR_UPDATED",
-        "actor-uuid"
+      expect(notificationService.notifyReviewersOnPRUpdated).not.toHaveBeenCalled();
+    });
+
+    it("notifies reviewers whose open commit request grew", async () => {
+      vi.mocked(commitService.syncCommitsSafely).mockResolvedValueOnce({
+        created: 1,
+        extended: [{ reviewerId: "u-sarah", added: 1 }],
+      });
+
+      await handleGitHubEvent("pull_request", pullRequestEvent("synchronize"));
+
+      expect(notificationService.notifyReviewersOnRequestExtended).toHaveBeenCalledWith(storedPR, [
+        { reviewerId: "u-sarah", added: 1 },
+      ]);
+    });
+
+    it("converted_to_draft and ready_for_review mirror the draft flag", async () => {
+      await handleGitHubEvent("pull_request", pullRequestEvent("converted_to_draft", createPullRequest({ draft: true })));
+      expect(vi.mocked(prService.createOrUpdatePR).mock.calls[0]![0].isDraft).toBe(true);
+    });
+
+    it("closed + merged: marks the PR merged", async () => {
+      await handleGitHubEvent(
+        "pull_request",
+        pullRequestEvent("closed", createPullRequest({ state: "closed", merged: true, merged_at: "2024-01-12T00:00:00Z" }))
       );
-      expect(notificationService.notifyReviewersOnPRUpdated).toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(200);
+
+      expect(prService.updatePRState).toHaveBeenCalledWith("pr-42", "MERGED");
+      expect(prService.logEvent).toHaveBeenCalledWith("pr-42", "PR_MERGED", testUsers.author.id);
+    });
+
+    it("closed without merge: marks the PR declined", async () => {
+      await handleGitHubEvent("pull_request", pullRequestEvent("closed", createPullRequest({ state: "closed" })));
+
+      expect(prService.updatePRState).toHaveBeenCalledWith("pr-42", "DECLINED");
+      expect(prService.logEvent).toHaveBeenCalledWith("pr-42", "PR_DECLINED", testUsers.author.id);
+    });
+
+    it("review_request_removed: drops that reviewer", async () => {
+      await handleGitHubEvent(
+        "pull_request",
+        pullRequestEvent("review_request_removed", createPullRequest(), { requested_reviewer: testUsers.reviewer2 })
+      );
+
+      expect(prService.removeReviewer).toHaveBeenCalledWith("pr-42", testUsers.reviewer2.id);
+    });
+
+    describe("review_requested", () => {
+      it("is GitHub's re-request: a reviewer who reviewed before goes back to re-review", async () => {
+        vi.mocked(prService.getPRByNumber).mockResolvedValue({
+          ...storedPR,
+          reviewers: [{ userId: "u-sarah", status: "CHANGES_REQUESTED" }],
+        } as never);
+
+        await handleGitHubEvent(
+          "pull_request",
+          pullRequestEvent("review_requested", createPullRequest(), { requested_reviewer: testUsers.reviewer1 })
+        );
+
+        expect(prisma.pRReviewer.updateMany).toHaveBeenCalledWith({
+          where: { pullRequestId: "pr-42", userId: "u-sarah" },
+          data: { status: "PENDING" },
+        });
+        expect(prisma.pREvent.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ eventType: "PR_RE_REVIEW_REQUESTED", actorId: "u-sarah" }),
+        });
+        expect(notificationService.notifyReviewersOnReReviewRequested).toHaveBeenCalledWith(
+          storedPR,
+          ["u-sarah"],
+          "John Developer"
+        );
+      });
+
+      it("tells a reviewer added to an established PR about it", async () => {
+        vi.mocked(prService.getPRByNumber).mockResolvedValue({ ...storedPR, reviewers: [] } as never);
+
+        await handleGitHubEvent(
+          "pull_request",
+          pullRequestEvent("review_requested", createPullRequest(), { requested_reviewer: testUsers.reviewer2 })
+        );
+
+        expect(notificationService.notifyAddedReviewers).toHaveBeenCalledWith(storedPR, ["u-mike"]);
+        expect(prisma.pREvent.create).not.toHaveBeenCalled();
+      });
+
+      it("stays quiet for the reviewers requested together with opening the PR", async () => {
+        vi.mocked(prService.getPRByNumber).mockResolvedValue({ ...storedPR, createdAt: new Date(), reviewers: [] } as never);
+
+        await handleGitHubEvent(
+          "pull_request",
+          pullRequestEvent("review_requested", createPullRequest(), { requested_reviewer: testUsers.reviewer2 })
+        );
+
+        expect(notificationService.notifyAddedReviewers).not.toHaveBeenCalled();
+      });
+
+      it("ignores team requests", async () => {
+        await handleGitHubEvent(
+          "pull_request",
+          pullRequestEvent("review_requested", createPullRequest(), { requested_team: { name: "backend" } })
+        );
+
+        expect(prService.createOrUpdatePR).not.toHaveBeenCalled();
+      });
     });
   });
 
-  describe("pullrequest:approved", () => {
-    it("should update reviewer status and check if all approved", async () => {
-      const approvalPayload = {
-        ...mockPayload,
-        approval: {
-          date: "2024-01-01T00:00:00Z",
-          user: mockPayload.actor,
-        },
-      };
+  describe("pull_request_review", () => {
+    it("approved: records the verdict, resolves requested commits and checks for all-approved", async () => {
+      await handleGitHubEvent("pull_request_review", reviewEvent("approved", testUsers.reviewer1));
 
-      const res = await simulateWebhook("pullrequest:approved", approvalPayload);
-
-      expect(prService.updateReviewerStatus).toHaveBeenCalledWith(
-        "pr-1",
-        "actor-uuid",
-        "APPROVED"
-      );
-      expect(prService.logEvent).toHaveBeenCalledWith(
-        "pr-1",
-        "PR_APPROVED",
-        "actor-uuid",
-        expect.any(Object)
-      );
+      expect(prService.addReviewers).toHaveBeenCalledWith("pr-42", [testUsers.reviewer1]);
+      expect(prService.updateReviewerStatus).toHaveBeenCalledWith("pr-42", testUsers.reviewer1.id, "APPROVED");
+      expect(commitService.resolvePendingOnVerdict).toHaveBeenCalledWith("pr-42", "u-sarah");
+      expect(prService.logEvent).toHaveBeenCalledWith("pr-42", "PR_APPROVED", testUsers.reviewer1.id, {
+        approver: "Sarah Reviewer",
+      });
       expect(notificationService.notifyAuthorOnAllApproved).toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it("changes_requested: records the verdict and tells the author", async () => {
+      await handleGitHubEvent("pull_request_review", reviewEvent("changes_requested", testUsers.reviewer2, "Please fix"));
+
+      expect(prService.updateReviewerStatus).toHaveBeenCalledWith("pr-42", testUsers.reviewer2.id, "CHANGES_REQUESTED");
+      expect(prService.logEvent).toHaveBeenCalledWith("pr-42", "PR_CHANGES_REQUESTED", testUsers.reviewer2.id, {
+        reviewer: "Mike Tech Lead",
+      });
+      expect(notificationService.notifyAuthorOnChangesRequested).toHaveBeenCalledWith(storedPR, "Mike Tech Lead");
+      expect(commentDebouncer.bufferComment).not.toHaveBeenCalled();
+    });
+
+    it("commented with a body: counts as a comment, not a verdict", async () => {
+      await handleGitHubEvent("pull_request_review", reviewEvent("commented", testUsers.reviewer1, "Looks odd"));
+
+      expect(prService.updateReviewerStatus).not.toHaveBeenCalled();
+      expect(prService.logEvent).toHaveBeenCalledWith("pr-42", "PR_COMMENT_ADDED", testUsers.reviewer1.id, {
+        commenter: "Sarah Reviewer",
+      });
+      expect(commentDebouncer.bufferComment).toHaveBeenCalledWith(storedPR, testUsers.reviewer1.id, "Sarah Reviewer");
+    });
+
+    it("commented without a body (only inline comments): leaves it to the comment events", async () => {
+      await handleGitHubEvent("pull_request_review", reviewEvent("commented", testUsers.reviewer1, ""));
+
+      expect(commentDebouncer.bufferComment).not.toHaveBeenCalled();
+    });
+
+    it("ignores approvals from bots", async () => {
+      await handleGitHubEvent("pull_request_review", reviewEvent("approved", testUsers.bot));
+
+      expect(prService.updateReviewerStatus).not.toHaveBeenCalled();
+    });
+
+    it("dismissed: the reviewer's verdict no longer stands", async () => {
+      await handleGitHubEvent("pull_request_review", { ...reviewEvent("approved", testUsers.reviewer1), action: "dismissed" });
+
+      expect(prService.updateReviewerStatus).toHaveBeenCalledWith("pr-42", testUsers.reviewer1.id, "PENDING");
+      expect(prService.logEvent).not.toHaveBeenCalled();
     });
   });
 
-  describe("pullrequest:changes_request_created", () => {
-    it("should update reviewer status and notify author", async () => {
-      const changesPayload = {
-        ...mockPayload,
-        changes_request: {
-          date: "2024-01-01T00:00:00Z",
-          user: mockPayload.actor,
-        },
-      };
+  describe("comments", () => {
+    it("inline review comments go through the debouncer", async () => {
+      vi.mocked(prService.getPRByNumber).mockResolvedValue(storedPR as never);
 
-      const res = await simulateWebhook(
-        "pullrequest:changes_request_created",
-        changesPayload
-      );
+      await handleGitHubEvent("pull_request_review_comment", reviewCommentEvent(testUsers.reviewer1));
 
-      expect(prService.updateReviewerStatus).toHaveBeenCalledWith(
-        "pr-1",
-        "actor-uuid",
-        "CHANGES_REQUESTED"
-      );
-      expect(notificationService.notifyAuthorOnChangesRequested).toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(200);
+      expect(commentDebouncer.bufferComment).toHaveBeenCalledWith(storedPR, testUsers.reviewer1.id, "Sarah Reviewer");
     });
-  });
 
-  describe("pullrequest:fulfilled", () => {
-    it("should update PR state to merged", async () => {
-      const res = await simulateWebhook("pullrequest:fulfilled", mockPayload);
+    it("conversation comments on a PR go through the debouncer", async () => {
+      vi.mocked(prService.getPRByNumber).mockResolvedValue(storedPR as never);
 
-      expect(prService.updatePRState).toHaveBeenCalledWith("pr-1", "MERGED");
-      expect(prService.logEvent).toHaveBeenCalledWith(
-        "pr-1",
-        "PR_MERGED",
-        "actor-uuid"
-      );
-      expect(res.status).toHaveBeenCalledWith(200);
+      await handleGitHubEvent("issue_comment", issueCommentEvent(testUsers.reviewer2));
+
+      expect(prService.getPRByNumber).toHaveBeenCalledWith(42, "backend-api", "acme-corp");
+      expect(commentDebouncer.bufferComment).toHaveBeenCalledWith(storedPR, testUsers.reviewer2.id, "Mike Tech Lead");
+    });
+
+    it("imports a PR the tracker has never seen when someone comments on it", async () => {
+      vi.mocked(importPullRequest).mockResolvedValueOnce(storedPR as never);
+
+      await handleGitHubEvent("issue_comment", issueCommentEvent(testUsers.reviewer2, 77));
+
+      expect(importPullRequest).toHaveBeenCalledWith("acme-corp", "backend-api", 77);
+      expect(commentDebouncer.bufferComment).toHaveBeenCalled();
+    });
+
+    it("ignores comments on plain issues", async () => {
+      await handleGitHubEvent("issue_comment", issueCommentEvent(testUsers.reviewer2, 5, false));
+
+      expect(prService.getPRByNumber).not.toHaveBeenCalled();
+      expect(commentDebouncer.bufferComment).not.toHaveBeenCalled();
     });
   });
 });

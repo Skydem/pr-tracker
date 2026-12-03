@@ -7,14 +7,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { prisma } from "../../src/db/client.js";
 import { PRService } from "../../src/services/pr.service.js";
 import { UserService } from "../../src/services/user.service.js";
+import { toIncomingPullRequest } from "../../src/github/pull-request.js";
 import {
   testUsers,
   mockDbUsers,
   mockDbPRs,
   mockDbReviewers,
   createPRWithReviewers,
-  createPRCreatedPayload,
-} from "../fixtures/bitbucket-payloads.js";
+  createPullRequest,
+} from "../fixtures/github-payloads.js";
 
 // =============================================================================
 // Mock Setup - Using actual Prisma mock from setup.ts
@@ -41,7 +42,7 @@ describe("Reviewer Workflow - Status Transitions", () => {
 
       await prService.updateReviewerStatus(
         mockDbPRs.openPR.id,
-        testUsers.reviewer1.uuid,
+        testUsers.reviewer1.id,
         "APPROVED"
       );
 
@@ -60,7 +61,7 @@ describe("Reviewer Workflow - Status Transitions", () => {
 
       await prService.updateReviewerStatus(
         mockDbPRs.openPR.id,
-        testUsers.reviewer1.uuid,
+        testUsers.reviewer1.id,
         "CHANGES_REQUESTED"
       );
 
@@ -80,7 +81,7 @@ describe("Reviewer Workflow - Status Transitions", () => {
 
       await prService.updateReviewerStatus(
         mockDbPRs.openPR.id,
-        testUsers.reviewer2.uuid,
+        testUsers.reviewer2.id,
         "APPROVED"
       );
 
@@ -99,7 +100,7 @@ describe("Reviewer Workflow - Status Transitions", () => {
       // Should not throw
       await prService.updateReviewerStatus(
         mockDbPRs.openPR.id,
-        "{unknown-uuid}",
+        999999,
         "APPROVED"
       );
 
@@ -232,80 +233,78 @@ describe("Reviewer Workflow - Sync Reviewers", () => {
     vi.clearAllMocks();
   });
 
+  const finalFetch = () =>
+    vi.mocked(prisma.pullRequest.findUniqueOrThrow).mockResolvedValueOnce({
+      ...mockDbPRs.openPR,
+      reviewers: [],
+      author: { displayName: mockDbUsers.author.displayName, slackUserId: mockDbUsers.author.slackUserId },
+    } as never);
+
+  const usersByGithubId = (args: { where: { githubId?: number } }) =>
+    Promise.resolve(Object.values(mockDbUsers).find((user) => user.githubId === args.where.githubId) ?? null);
+
   describe("createOrUpdatePR with reviewer changes", () => {
-    it("should add new reviewers when PR is updated with additional reviewers", async () => {
-      // Setup existing PR with 1 reviewer
-      vi.mocked(prisma.user.findFirst).mockResolvedValue(mockDbUsers.author);
-      vi.mocked(prisma.pullRequest.findUnique).mockResolvedValueOnce(mockDbPRs.openPR);
-      vi.mocked(prisma.pullRequest.update).mockResolvedValueOnce(mockDbPRs.openPR);
-
-      // Existing reviewer (with user data for include: { user: true })
+    it("should add new reviewers when GitHub requests additional reviewers", async () => {
+      vi.mocked(prisma.user.findUnique).mockImplementation(usersByGithubId as never);
+      vi.mocked(prisma.pullRequest.findUnique).mockResolvedValueOnce(mockDbPRs.openPR as never);
+      vi.mocked(prisma.pullRequest.update).mockResolvedValueOnce(mockDbPRs.openPR as never);
       vi.mocked(prisma.pRReviewer.findMany).mockResolvedValueOnce([
-        { ...mockDbReviewers.pr42Reviewer1, userId: mockDbUsers.reviewer1.id, user: mockDbUsers.reviewer1 },
+        { ...mockDbReviewers.pr42Reviewer1, userId: mockDbUsers.reviewer1.id },
       ]);
-
-      // User lookups for sync
-      vi.mocked(prisma.user.findFirst)
-        .mockResolvedValueOnce(mockDbUsers.author) // author lookup
-        .mockResolvedValueOnce(mockDbUsers.reviewer1) // reviewer1 lookup
-        .mockResolvedValueOnce(mockDbUsers.reviewer2); // new reviewer2 lookup
-
       vi.mocked(prisma.pRReviewer.createMany).mockResolvedValue({ count: 1 });
+      finalFetch();
 
-      // Mock final PR fetch
-      vi.mocked(prisma.pullRequest.findUniqueOrThrow).mockResolvedValueOnce({
-        ...mockDbPRs.openPR,
-        reviewers: [
-          {
-            ...mockDbReviewers.pr42Reviewer1,
-            user: { displayName: mockDbUsers.reviewer1.displayName, slackUserId: mockDbUsers.reviewer1.slackUserId },
-          },
-        ],
-        author: { displayName: mockDbUsers.author.displayName, slackUserId: mockDbUsers.author.slackUserId },
-      } as never);
+      await prService.createOrUpdatePR(
+        toIncomingPullRequest(createPullRequest({ requested_reviewers: [testUsers.reviewer1, testUsers.reviewer2] }))
+      );
 
-      const payload = createPRCreatedPayload(42, "Test PR", [testUsers.reviewer1, testUsers.reviewer2]);
-
-      await prService.createOrUpdatePR(payload.pullrequest, "acme-corp");
-
-      // Verify new reviewer was created (using batch createMany)
-      expect(prisma.pRReviewer.createMany).toHaveBeenCalled();
+      expect(prisma.pRReviewer.createMany).toHaveBeenCalledWith({
+        data: [{ pullRequestId: mockDbPRs.openPR.id, userId: mockDbUsers.reviewer2.id, status: "PENDING" }],
+        skipDuplicates: true,
+      });
     });
 
-    it("should remove reviewers when they are removed from PR", async () => {
-      // Setup existing PR with 2 reviewers
-      vi.mocked(prisma.user.findFirst).mockResolvedValue(mockDbUsers.author);
-      vi.mocked(prisma.pullRequest.findUnique).mockResolvedValueOnce(mockDbPRs.openPR);
-      vi.mocked(prisma.pullRequest.update).mockResolvedValueOnce(mockDbPRs.openPR);
+    it("should keep a reviewer who left requested_reviewers by submitting a review", async () => {
+      vi.mocked(prisma.user.findUnique).mockImplementation(usersByGithubId as never);
+      vi.mocked(prisma.pullRequest.findUnique).mockResolvedValueOnce(mockDbPRs.openPR as never);
+      vi.mocked(prisma.pullRequest.update).mockResolvedValueOnce(mockDbPRs.openPR as never);
+      vi.mocked(prisma.pRReviewer.findMany).mockResolvedValueOnce([
+        { ...mockDbReviewers.pr42Reviewer1, userId: mockDbUsers.reviewer1.id },
+        { ...mockDbReviewers.pr42Reviewer2, userId: mockDbUsers.reviewer2.id, status: "APPROVED" as const },
+      ]);
+      finalFetch();
 
-      // Existing reviewers (with user data for include: { user: true })
-      const existingReviewers = [
-        { ...mockDbReviewers.pr42Reviewer1, userId: mockDbUsers.reviewer1.id, user: mockDbUsers.reviewer1 },
-        { ...mockDbReviewers.pr42Reviewer2, userId: mockDbUsers.reviewer2.id, user: mockDbUsers.reviewer2 },
-      ];
-      vi.mocked(prisma.pRReviewer.findMany).mockResolvedValueOnce(existingReviewers);
+      await prService.createOrUpdatePR(
+        toIncomingPullRequest(createPullRequest({ requested_reviewers: [testUsers.reviewer1] }))
+      );
 
-      // User lookups
-      vi.mocked(prisma.user.findFirst)
-        .mockResolvedValueOnce(mockDbUsers.author)
-        .mockResolvedValueOnce(mockDbUsers.reviewer1);
+      expect(prisma.pRReviewer.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.pRReviewer.createMany).not.toHaveBeenCalled();
+    });
 
-      vi.mocked(prisma.pRReviewer.deleteMany).mockResolvedValue({ count: 1 });
+    it("should ignore bots and the author in requested reviewers", () => {
+      const incoming = toIncomingPullRequest(
+        createPullRequest({ requested_reviewers: [testUsers.bot, testUsers.author, testUsers.reviewer3] })
+      );
 
-      // Mock final PR fetch
-      vi.mocked(prisma.pullRequest.findUniqueOrThrow).mockResolvedValueOnce({
-        ...mockDbPRs.openPR,
-        reviewers: [],
-        author: { displayName: mockDbUsers.author.displayName, slackUserId: mockDbUsers.author.slackUserId },
-      } as never);
+      expect(incoming.reviewers.map((user) => user.login)).toEqual([testUsers.reviewer3.login]);
+    });
 
-      // PR now has only reviewer1 (reviewer2 removed)
-      const payload = createPRCreatedPayload(42, "Test PR", [testUsers.reviewer1]);
+    it("should rebuild reviewers and verdicts from the reviews API on import", () => {
+      const incoming = toIncomingPullRequest(createPullRequest({ requested_reviewers: [testUsers.reviewer3] }), [
+        { id: 1, user: testUsers.reviewer1, state: "CHANGES_REQUESTED", submitted_at: "2024-01-11T10:00:00Z" },
+        { id: 2, user: testUsers.reviewer1, state: "APPROVED", submitted_at: "2024-01-12T10:00:00Z" },
+        { id: 3, user: testUsers.reviewer2, state: "COMMENTED", submitted_at: "2024-01-12T11:00:00Z" },
+        { id: 4, user: testUsers.reviewer3, state: "APPROVED", submitted_at: "2024-01-11T09:00:00Z" },
+      ]);
 
-      await prService.createOrUpdatePR(payload.pullrequest, "acme-corp");
-
-      // Verify removed reviewer was deleted (using batch deleteMany)
-      expect(prisma.pRReviewer.deleteMany).toHaveBeenCalled();
+      expect(incoming.reviewers.map((user) => user.login).sort()).toEqual(
+        [testUsers.reviewer1.login, testUsers.reviewer3.login].sort()
+      );
+      expect(incoming.reviewerVerdicts).toEqual([
+        { user: testUsers.reviewer3, status: "PENDING" },
+        { user: testUsers.reviewer1, status: "APPROVED" },
+      ]);
     });
   });
 });
@@ -418,92 +417,20 @@ describe("Reviewer Workflow - User Service Integration", () => {
     vi.clearAllMocks();
   });
 
-  describe("findOrCreateUser for reviewers", () => {
-    it("should find existing user by Bitbucket UUID", async () => {
-      vi.mocked(prisma.user.findFirst).mockResolvedValueOnce(mockDbUsers.reviewer1);
-
-      const result = await userService.findOrCreateUser(
-        testUsers.reviewer1.uuid,
-        null,
-        testUsers.reviewer1.display_name
-      );
-
-      expect(result).toEqual(mockDbUsers.reviewer1);
-      expect(prisma.user.create).not.toHaveBeenCalled();
-    });
-
-    it("should create new user for unknown reviewer", async () => {
-      const newUser = {
-        id: "new-user-uuid",
-        bitbucketUuid: "{new-uuid}",
-        bitbucketEmail: null,
-        slackUserId: null,
-        displayName: "New Reviewer",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      vi.mocked(prisma.user.findFirst).mockResolvedValueOnce(null);
-      vi.mocked(prisma.user.create).mockResolvedValueOnce(newUser);
-
-      const result = await userService.findOrCreateUser(
-        "{new-uuid}",
-        null,
-        "New Reviewer"
-      );
-
-      expect(result).toEqual(newUser);
-      expect(prisma.user.create).toHaveBeenCalledWith({
-        data: {
-          bitbucketUuid: "{new-uuid}",
-          bitbucketEmail: null,
-          displayName: "New Reviewer",
-        },
-      });
-    });
-
-    it("should update existing user with missing Bitbucket UUID", async () => {
-      const existingUser = {
-        ...mockDbUsers.reviewer1,
-        bitbucketUuid: null, // Missing UUID
-      };
-
-      vi.mocked(prisma.user.findFirst).mockResolvedValueOnce(existingUser);
-      vi.mocked(prisma.user.update).mockResolvedValueOnce({
-        ...existingUser,
-        bitbucketUuid: testUsers.reviewer1.uuid,
-      });
-
-      const result = await userService.findOrCreateUser(
-        testUsers.reviewer1.uuid,
-        null,
-        testUsers.reviewer1.display_name
-      );
-
-      expect(prisma.user.update).toHaveBeenCalledWith({
-        where: { id: existingUser.id },
-        data: expect.objectContaining({
-          bitbucketUuid: testUsers.reviewer1.uuid,
-        }),
-      });
-    });
-  });
-
-  describe("getUserByBitbucketUuid", () => {
+  describe("getUserByGithubId", () => {
     it("should return user when found", async () => {
-      vi.mocked(prisma.user.findUnique).mockResolvedValueOnce(mockDbUsers.reviewer1);
+      vi.mocked(prisma.user.findUnique).mockResolvedValueOnce(mockDbUsers.reviewer1 as never);
 
-      const result = await userService.getUserByBitbucketUuid(testUsers.reviewer1.uuid);
+      const result = await userService.getUserByGithubId(testUsers.reviewer1.id);
 
       expect(result).toEqual(mockDbUsers.reviewer1);
+      expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { githubId: testUsers.reviewer1.id } });
     });
 
     it("should return null when user not found", async () => {
       vi.mocked(prisma.user.findUnique).mockResolvedValueOnce(null);
 
-      const result = await userService.getUserByBitbucketUuid("{unknown-uuid}");
-
-      expect(result).toBeNull();
+      expect(await userService.getUserByGithubId(999999)).toBeNull();
     });
   });
 });

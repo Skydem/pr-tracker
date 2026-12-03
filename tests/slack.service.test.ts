@@ -14,7 +14,7 @@ describe("SlackService", () => {
     sourceBranch: "feature-branch",
     destBranch: "main",
     state: "OPEN",
-    url: "https://bitbucket.org/workspace/test-repo/pull-requests/123",
+    url: "https://github.com/workspace/test-repo/pull/123",
     authorId: "user-1",
     createdAt: new Date(),
     updatedAt: new Date(),

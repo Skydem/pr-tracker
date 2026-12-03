@@ -8,6 +8,7 @@ vi.mock("../src/db/client.js", () => ({
     user: {
       findFirst: vi.fn(),
       findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
       findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       update: vi.fn(),
@@ -64,15 +65,18 @@ vi.mock("../src/db/client.js", () => ({
   },
 }));
 
-vi.mock("../src/services/bitbucket-api.service.js", () => ({
-  bitbucketApiService: {
+vi.mock("../src/services/github-api.service.js", () => ({
+  GitHubApiError: class GitHubApiError extends Error {},
+  nextPageUrl: vi.fn().mockReturnValue(null),
+  githubApiService: {
     hasCredentials: vi.fn().mockReturnValue(false),
     isConfigured: vi.fn().mockReturnValue(false),
-    getPullRequests: vi.fn(),
+    listOpenPullRequests: vi.fn().mockResolvedValue([]),
     getPullRequest: vi.fn(),
-    getLatestCommit: vi.fn(),
+    getPullRequestReviews: vi.fn().mockResolvedValue([]),
     getPullRequestCommits: vi.fn().mockResolvedValue([]),
     getCommit: vi.fn().mockResolvedValue(null),
+    getUserProfile: vi.fn().mockResolvedValue(null),
   },
 }));
 

@@ -38,28 +38,28 @@ export function registerHelpCommand(app: App): void {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: "*`/pr status <workspace/repo/pr-id>`*\nView detailed status of a specific PR.",
+          text: "*`/pr status <owner/repo/pr-number>`*\nView detailed status of a specific PR.",
         },
       },
       {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: "*`/pr nudge <workspace/repo/pr-id>`*\nSend a reminder to pending reviewers.",
+          text: "*`/pr nudge <owner/repo/pr-number>`*\nSend a reminder to pending reviewers.",
         },
       },
       {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: "*`/pr review <bitbucket link> [pr-number]`*\nAuthors: ask reviewers you pick to re-review the commit or commit range in a Bitbucket link.",
+          text: "*`/pr review <github link> [pr-number]`*\nAuthors: ask reviewers you pick to re-review the commit or commit range in a GitHub link.",
         },
       },
       {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: "*`/pr reviewed <bitbucket link> [pr-number]`*\nMark the commit or commit range in a Bitbucket link as reviewed by you.",
+          text: "*`/pr reviewed <github link> [pr-number]`*\nMark the commit or commit range in a GitHub link as reviewed by you.",
         },
       },
       {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-const BITBUCKET_HOST = "https://bitbucket.org";
+const GITHUB_HOST = "https://github.com";
 const SHORT_HASH_LENGTH = 12;
 const MIN_HASH_PREFIX_LENGTH = 7;
 
@@ -11,7 +11,7 @@ export interface RepoRef {
 
 export type ParsedCommitLink =
   | { kind: "commit"; workspace: string; repo: string; hash: string; prId: number | null }
-  | { kind: "range"; workspace: string; repo: string; prId: number; headHash: string; baseHash: string };
+  | { kind: "range"; workspace: string; repo: string; prId: number | null; headHash: string; baseHash: string };
 
 export interface LinkableCommit {
   hash: string;
@@ -32,40 +32,42 @@ export function parseCommitLink(input: string): ParsedCommitLink | null {
     return null;
   }
 
-  if (url.hostname !== "bitbucket.org" && url.hostname !== "www.bitbucket.org") return null;
+  if (url.hostname !== "github.com" && url.hostname !== "www.github.com") return null;
 
   const segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const [workspace, repo, section, ...rest] = segments;
   if (!workspace || !repo || !section) return null;
 
-  if (section === "commits" && rest.length >= 1 && isHash(rest[0]!)) {
-    return { kind: "commit", workspace, repo, hash: rest[0]!.toLowerCase(), prId: null };
+  if ((section === "commit" || section === "commits") && rest[0] && isHash(rest[0])) {
+    return { kind: "commit", workspace, repo, hash: rest[0].toLowerCase(), prId: null };
   }
 
-  if (section !== "pull-requests" || rest.length < 1) return null;
+  if (section === "compare" && rest[0]) {
+    const range = parseRange(rest.join("/"));
+    return range ? { kind: "range", workspace, repo, prId: null, ...range } : null;
+  }
+
+  if (section !== "pull" || rest.length < 1) return null;
 
   const prId = Number.parseInt(rest[0]!, 10);
   if (!Number.isFinite(prId)) return null;
 
-  if (rest[1] === "commits" && rest[2] && isHash(rest[2])) {
-    return { kind: "commit", workspace, repo, hash: rest[2].toLowerCase(), prId };
+  const view = rest[1];
+  const target = rest[2];
+  if (!target || (view !== "commits" && view !== "files" && view !== "changes")) return null;
+
+  if (isHash(target)) {
+    return { kind: "commit", workspace, repo, hash: target.toLowerCase(), prId };
   }
 
-  if (rest[1] === "diff" && rest[2]) {
-    const range = rest[2].match(/^([0-9a-f]+)\.\.([0-9a-f]+)$/i);
-    if (range && isHash(range[1]!) && isHash(range[2]!)) {
-      return {
-        kind: "range",
-        workspace,
-        repo,
-        prId,
-        headHash: range[1]!.toLowerCase(),
-        baseHash: range[2]!.toLowerCase(),
-      };
-    }
-  }
+  const range = parseRange(target);
+  return range ? { kind: "range", workspace, repo, prId, ...range } : null;
+}
 
-  return null;
+function parseRange(value: string): { headHash: string; baseHash: string } | null {
+  const range = value.match(/^([0-9a-f]+)\.{2,3}([0-9a-f]+)$/i);
+  if (!range || !isHash(range[1]!) || !isHash(range[2]!)) return null;
+  return { baseHash: range[1]!.toLowerCase(), headHash: range[2]!.toLowerCase() };
 }
 
 function isHash(value: string): boolean {
@@ -81,7 +83,7 @@ export function repoRefOf(pr: {
   workspaceSlug: string;
   repositorySlug: string;
 }): RepoRef {
-  const match = pr.url?.match(/bitbucket\.org\/([^/]+)\/([^/]+)\//);
+  const match = pr.url?.match(/github\.com\/([^/]+)\/([^/]+)\//);
   if (match) return { workspace: match[1]!.toLowerCase(), repo: match[2]!.toLowerCase() };
   return { workspace: pr.workspaceSlug.toLowerCase(), repo: pr.repositorySlug.toLowerCase() };
 }
@@ -95,11 +97,15 @@ export function shortHash(hash: string): string {
 }
 
 export function commitLink(repo: RepoRef, hash: string): string {
-  return `${BITBUCKET_HOST}/${repo.workspace}/${repo.repo}/commits/${hash}`;
+  return `${GITHUB_HOST}/${repo.workspace}/${repo.repo}/commit/${hash}`;
+}
+
+export function pullCommitLink(repo: RepoRef, prId: number, hash: string): string {
+  return `${GITHUB_HOST}/${repo.workspace}/${repo.repo}/pull/${prId}/commits/${hash}`;
 }
 
 export function rangeLink(repo: RepoRef, prId: number, headHash: string, baseHash: string): string {
-  return `${BITBUCKET_HOST}/${repo.workspace}/${repo.repo}/pull-requests/${prId}/diff/${shortHash(headHash)}..${shortHash(baseHash)}`;
+  return `${GITHUB_HOST}/${repo.workspace}/${repo.repo}/pull/${prId}/files/${baseHash}..${headHash}`;
 }
 
 export function linkForCommitSpan(
@@ -108,7 +114,7 @@ export function linkForCommitSpan(
   oldest: LinkableCommit,
   newest: LinkableCommit
 ): string {
-  if (oldest.hash === newest.hash || oldest.parentHash === null) return commitLink(repo, oldest.hash);
+  if (oldest.hash === newest.hash || oldest.parentHash === null) return pullCommitLink(repo, prId, oldest.hash);
   return rangeLink(repo, prId, newest.hash, oldest.parentHash);
 }
 

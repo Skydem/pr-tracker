@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { prisma } from "../src/db/client.js";
 import { PRService } from "../src/services/pr.service.js";
-import type { BitbucketPullRequest } from "../src/types/bitbucket.types.js";
+import type { IncomingPullRequest } from "../src/types/github.types.js";
 
 vi.mock("../src/services/user.service.js", () => ({
   userService: {
-    findOrCreateUser: vi.fn(),
-    getUserByBitbucketUuid: vi.fn(),
+    findOrCreateGithubUser: vi.fn(),
+    getUserByGithubId: vi.fn(),
   },
 }));
 
@@ -25,50 +25,19 @@ describe("PRService", () => {
     updatedAt: new Date(),
   };
 
-  const mockPR: BitbucketPullRequest = {
-    id: 123,
+  const mockPR: IncomingPullRequest = {
+    number: 123,
+    owner: "workspace",
+    repo: "test-repo",
     title: "Test PR",
-    description: "Test description",
     state: "OPEN",
-    source: {
-      branch: { name: "feature-branch" },
-      repository: {
-        name: "test-repo",
-        full_name: "workspace/test-repo",
-        uuid: "repo-uuid",
-        workspace: { slug: "workspace", name: "Workspace", uuid: "ws-uuid" },
-      },
-    },
-    destination: {
-      branch: { name: "main" },
-      repository: {
-        name: "test-repo",
-        full_name: "workspace/test-repo",
-        uuid: "repo-uuid",
-        workspace: { slug: "workspace", name: "Workspace", uuid: "ws-uuid" },
-      },
-    },
-    author: {
-      display_name: "Test Author",
-      uuid: "author-uuid",
-      nickname: "testauthor",
-      type: "user",
-      account_id: "account-1",
-    },
-    reviewers: [
-      {
-        display_name: "Reviewer One",
-        uuid: "reviewer-uuid-1",
-        nickname: "reviewer1",
-        type: "user",
-        account_id: "account-2",
-      },
-    ],
-    links: {
-      html: { href: "https://bitbucket.org/workspace/test-repo/pull-requests/123" },
-    },
-    created_on: "2024-01-01T00:00:00Z",
-    updated_on: "2024-01-01T00:00:00Z",
+    isDraft: false,
+    sourceBranch: "feature-branch",
+    destBranch: "main",
+    headSha: "aaaa1111",
+    url: "https://github.com/workspace/test-repo/pull/123",
+    author: { id: 1, login: "testauthor" },
+    reviewers: [{ id: 2, login: "reviewer1" }],
   };
 
   beforeEach(() => {
@@ -78,7 +47,7 @@ describe("PRService", () => {
 
   describe("createOrUpdatePR", () => {
     it("should create a new PR when it does not exist", async () => {
-      vi.mocked(userService.findOrCreateUser).mockResolvedValue(mockUser);
+      vi.mocked(userService.findOrCreateGithubUser).mockResolvedValue(mockUser);
       vi.mocked(prisma.pullRequest.findUnique).mockResolvedValue(null);
 
       const createdPR = {
@@ -90,7 +59,7 @@ describe("PRService", () => {
         sourceBranch: "feature-branch",
         destBranch: "main",
         state: "OPEN" as const,
-        url: "https://bitbucket.org/workspace/test-repo/pull-requests/123",
+        url: "https://github.com/workspace/test-repo/pull/123",
         authorId: "user-1",
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -104,7 +73,7 @@ describe("PRService", () => {
         author: { displayName: "Test Author", slackUserId: "slack-1" },
       } as never);
 
-      const result = await prService.createOrUpdatePR(mockPR, "workspace");
+      const result = await prService.createOrUpdatePR(mockPR);
 
       expect(prisma.pullRequest.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -118,7 +87,7 @@ describe("PRService", () => {
     });
 
     it("should update existing PR", async () => {
-      vi.mocked(userService.findOrCreateUser).mockResolvedValue(mockUser);
+      vi.mocked(userService.findOrCreateGithubUser).mockResolvedValue(mockUser);
 
       const existingPR = {
         id: "pr-1",
@@ -148,14 +117,14 @@ describe("PRService", () => {
         author: { displayName: "Test Author", slackUserId: "slack-1" },
       } as never);
 
-      const result = await prService.createOrUpdatePR(mockPR, "workspace");
+      const result = await prService.createOrUpdatePR(mockPR);
 
       expect(prisma.pullRequest.update).toHaveBeenCalled();
       expect(result).toBeDefined();
     });
 
-    it("stores the draft flag and keeps it when a payload omits it", async () => {
-      vi.mocked(userService.findOrCreateUser).mockResolvedValue(mockUser);
+    it("mirrors the draft flag GitHub sends", async () => {
+      vi.mocked(userService.findOrCreateGithubUser).mockResolvedValue(mockUser);
       const existingPR = {
         id: "pr-1",
         bitbucketId: 123,
@@ -181,10 +150,10 @@ describe("PRService", () => {
         author: { displayName: "Test Author", slackUserId: "slack-1" },
       } as never);
 
-      await prService.createOrUpdatePR({ ...mockPR, draft: undefined }, "workspace");
+      await prService.createOrUpdatePR({ ...mockPR, isDraft: true });
       expect(vi.mocked(prisma.pullRequest.update).mock.calls[0]![0].data.isDraft).toBe(true);
 
-      await prService.createOrUpdatePR({ ...mockPR, draft: false }, "workspace");
+      await prService.createOrUpdatePR({ ...mockPR, isDraft: false });
       expect(vi.mocked(prisma.pullRequest.update).mock.calls[1]![0].data.isDraft).toBe(false);
     });
 
@@ -205,14 +174,14 @@ describe("PRService", () => {
         updatedAt: new Date(),
       };
 
-      const prAt = (hash: string | undefined): BitbucketPullRequest => ({
+      const prAt = (hash: string | undefined): IncomingPullRequest => ({
         ...mockPR,
-        source: { ...mockPR.source, commit: hash ? { hash } : undefined },
+        headSha: hash ?? "",
       });
 
       beforeEach(() => {
-        vi.mocked(userService.findOrCreateUser).mockResolvedValue(mockUser);
-        vi.mocked(userService.getUserByBitbucketUuid).mockResolvedValue(mockUser);
+        vi.mocked(userService.findOrCreateGithubUser).mockResolvedValue(mockUser);
+        vi.mocked(userService.getUserByGithubId).mockResolvedValue(mockUser);
         vi.mocked(prisma.pullRequest.findUnique).mockResolvedValue(existingPR);
         vi.mocked(prisma.pRReviewer.findMany).mockResolvedValue([]);
         vi.mocked(prisma.pullRequest.findUniqueOrThrow).mockResolvedValue({
@@ -228,7 +197,7 @@ describe("PRService", () => {
           sourceCommitHash: "bbbb2222",
         });
 
-        await prService.createOrUpdatePR(prAt("bbbb2222"), "workspace");
+        await prService.createOrUpdatePR(prAt("bbbb2222"));
 
         expect(prisma.pREvent.create).toHaveBeenCalledWith({
           data: expect.objectContaining({
@@ -241,7 +210,7 @@ describe("PRService", () => {
       it("logs nothing when the source commit is unchanged", async () => {
         vi.mocked(prisma.pullRequest.update).mockResolvedValue(existingPR);
 
-        await prService.createOrUpdatePR(prAt("aaaa1111"), "workspace");
+        await prService.createOrUpdatePR(prAt("aaaa1111"));
 
         expect(prisma.pREvent.create).not.toHaveBeenCalled();
       });
@@ -249,7 +218,7 @@ describe("PRService", () => {
       it("logs nothing when the payload carries no commit", async () => {
         vi.mocked(prisma.pullRequest.update).mockResolvedValue(existingPR);
 
-        await prService.createOrUpdatePR(prAt(undefined), "workspace");
+        await prService.createOrUpdatePR(prAt(undefined));
 
         expect(prisma.pREvent.create).not.toHaveBeenCalled();
       });
@@ -264,7 +233,7 @@ describe("PRService", () => {
           sourceCommitHash: "bbbb2222",
         });
 
-        await prService.createOrUpdatePR(prAt("bbbb2222"), "workspace");
+        await prService.createOrUpdatePR(prAt("bbbb2222"));
 
         expect(prisma.pREvent.create).not.toHaveBeenCalled();
       });
@@ -272,7 +241,7 @@ describe("PRService", () => {
       it("keeps the stored commit when the payload omits one", async () => {
         vi.mocked(prisma.pullRequest.update).mockResolvedValue(existingPR);
 
-        await prService.createOrUpdatePR(prAt(undefined), "workspace");
+        await prService.createOrUpdatePR(prAt(undefined));
 
         expect(prisma.pullRequest.update).toHaveBeenCalledWith({
           where: { id: "pr-1" },
@@ -282,12 +251,91 @@ describe("PRService", () => {
     });
   });
 
+  describe("reviewers", () => {
+    const storedPR = {
+      id: "pr-1",
+      provider: "GITHUB" as const,
+      bitbucketId: 123,
+      repositorySlug: "test-repo",
+      workspaceSlug: "workspace",
+      title: "Test PR",
+      sourceBranch: "feature-branch",
+      destBranch: "main",
+      sourceCommitHash: "aaaa1111",
+      state: "OPEN" as const,
+      isDraft: false,
+      url: null,
+      authorId: "user-1",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    beforeEach(() => {
+      vi.mocked(prisma.pullRequest.findUnique).mockResolvedValue(storedPR as never);
+      vi.mocked(prisma.pullRequest.update).mockResolvedValue(storedPR as never);
+      vi.mocked(prisma.pullRequest.findUniqueOrThrow).mockResolvedValue({
+        ...storedPR,
+        reviewers: [],
+        author: { displayName: "Test Author", slackUserId: "slack-1" },
+      } as never);
+    });
+
+    it("keeps reviewers who already reviewed even though GitHub drops them from requested_reviewers", async () => {
+      vi.mocked(userService.findOrCreateGithubUser).mockResolvedValue(mockUser as never);
+      vi.mocked(prisma.pRReviewer.findMany).mockResolvedValue([
+        { id: "r1", pullRequestId: "pr-1", userId: "user-approver", status: "APPROVED", updatedAt: new Date() },
+      ]);
+
+      await prService.createOrUpdatePR({ ...mockPR, reviewers: [] });
+
+      expect(prisma.pRReviewer.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("adds newly requested reviewers as pending", async () => {
+      vi.mocked(userService.findOrCreateGithubUser)
+        .mockResolvedValueOnce(mockUser as never)
+        .mockResolvedValueOnce({ ...mockUser, id: "user-2" } as never);
+      vi.mocked(prisma.pRReviewer.findMany).mockResolvedValue([]);
+
+      await prService.createOrUpdatePR(mockPR);
+
+      expect(prisma.pRReviewer.createMany).toHaveBeenCalledWith({
+        data: [{ pullRequestId: "pr-1", userId: "user-2", status: "PENDING" }],
+        skipDuplicates: true,
+      });
+    });
+
+    it("applies imported review verdicts", async () => {
+      vi.mocked(userService.findOrCreateGithubUser).mockResolvedValue(mockUser as never);
+      vi.mocked(userService.getUserByGithubId).mockResolvedValue({ ...mockUser, id: "user-2" } as never);
+      vi.mocked(prisma.pRReviewer.findMany).mockResolvedValue([]);
+
+      await prService.createOrUpdatePR({
+        ...mockPR,
+        reviewerVerdicts: [{ user: { id: 2, login: "reviewer1" }, status: "APPROVED" }],
+      });
+
+      expect(prisma.pRReviewer.updateMany).toHaveBeenCalledWith({
+        where: { pullRequestId: "pr-1", userId: "user-2" },
+        data: { status: "APPROVED" },
+      });
+    });
+
+    it("removes a reviewer whose request was withdrawn", async () => {
+      vi.mocked(userService.getUserByGithubId).mockResolvedValue({ ...mockUser, id: "user-2" } as never);
+
+      await prService.removeReviewer("pr-1", 2);
+
+      expect(prisma.pRReviewer.deleteMany).toHaveBeenCalledWith({ where: { pullRequestId: "pr-1", userId: "user-2" } });
+    });
+  });
+
   describe("updateReviewerStatus", () => {
     it("should update reviewer status", async () => {
-      vi.mocked(userService.getUserByBitbucketUuid).mockResolvedValue(mockUser);
+      vi.mocked(userService.getUserByGithubId).mockResolvedValue(mockUser);
       vi.mocked(prisma.pRReviewer.updateMany).mockResolvedValue({ count: 1 });
 
-      await prService.updateReviewerStatus("pr-1", "bb-uuid-1", "APPROVED");
+      await prService.updateReviewerStatus("pr-1", 1, "APPROVED");
 
       expect(prisma.pRReviewer.updateMany).toHaveBeenCalledWith({
         where: {
@@ -299,9 +347,9 @@ describe("PRService", () => {
     });
 
     it("should do nothing if user not found", async () => {
-      vi.mocked(userService.getUserByBitbucketUuid).mockResolvedValue(null);
+      vi.mocked(userService.getUserByGithubId).mockResolvedValue(null);
 
-      await prService.updateReviewerStatus("pr-1", "unknown-uuid", "APPROVED");
+      await prService.updateReviewerStatus("pr-1", 999, "APPROVED");
 
       expect(prisma.pRReviewer.updateMany).not.toHaveBeenCalled();
     });

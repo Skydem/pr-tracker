@@ -8,7 +8,7 @@ import {
 } from "../services/commit-review.flow.js";
 
 const NOT_LINKED_MESSAGE =
-  "You haven't linked your Bitbucket account yet. Use `/pr link <your-bitbucket-email>` first.";
+  "You haven't been matched to a GitHub account yet. Ask an admin to run `/pr admin link-github <your-github-login> @you`.";
 
 export function registerReviewedCommand(app: App): void {
   app.command("/pr", async ({ command, ack, respond }) => {
@@ -29,7 +29,7 @@ export function registerReviewedCommand(app: App): void {
     if (!link) {
       await respond({
         response_type: "ephemeral",
-        text: "Usage: `/pr reviewed <bitbucket commit or PR diff link> [pr-number]`",
+        text: "Usage: `/pr reviewed <github commit or PR commit-range link> [pr-number]`",
       });
       return;
     }

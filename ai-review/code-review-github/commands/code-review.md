@@ -1,7 +1,7 @@
 ---
-allowed-tools: mcp__bitbucketMcp__bb_get, mcp__bitbucketMcp__bb_post, Skill
+allowed-tools: Bash(gh pr view:*), Bash(gh pr diff:*), Bash(gh api:*), Skill
 description: Code review a pull request
-argument-hint: [workspace/repo_slug/pr_id]
+argument-hint: [owner/repo/pr_number]
 model: opus
 disable-model-invocation: false
 ---
@@ -25,15 +25,21 @@ Also read the memories that go with these docs: any files a CLAUDE.md imports wi
 
 ## Target
 
-`$ARGUMENTS` names the pull request to review as `{workspace}/{repo_slug}/{id}` (for example `shiplink/shiplink/2050`). When it is given, review exactly that pull request and post the comment there — do not look for a PR from the current branch. When it is empty, fall back to the PR of the current branch, or to the local diff as described in Phase 0.
+`$ARGUMENTS` names the pull request to review as `{owner}/{repo}/{number}` (for example `shiplink/shiplink/2050`). Below, `OWNER`, `REPO` and `N` stand for those three parts. When it is given, review exactly that pull request and post the comment there — do not look for a PR from the current branch. When it is empty, fall back to the PR of the current branch, or to the local diff as described in Phase 0.
 
 ## Phase 0 — Gather the diff
 
-Read the pull request with `mcp__bitbucketMcp__bb_get`: its metadata (workspace, repo slug, PR id), the diff, and the list of changed file paths. If a PR number, branch name, or file path was passed as an argument, review that target instead. Treat the diff as the review scope. If you are instead working from a local checkout with no PR, run `git diff @{upstream}...HEAD` (or `git diff main...HEAD` / `git diff HEAD~1` if there's no upstream), and also `git diff HEAD` to include working-tree changes.
+Read the pull request with the `gh` CLI. Always pass the repository explicitly, because the working directory is not a GitHub clone, and keep each command exactly in these shapes (other `gh` commands are not permitted):
+
+- Metadata, head commit and changed paths: `gh pr view N --repo OWNER/REPO --json number,title,body,baseRefName,headRefName,headRefOid,files`
+- The diff: `gh pr diff N --repo OWNER/REPO` (add `--name-only` for just the paths)
+- Anything else about the PR (existing review comments, commits): `gh api repos/OWNER/REPO/pulls/N/...` GET requests, e.g. `gh api repos/OWNER/REPO/pulls/N/comments`
+
+Remember `headRefOid`: every inline comment must reference it as `commit_id`. Treat the diff as the review scope. If you are instead working from a local checkout with no PR, run `git diff @{upstream}...HEAD` (or `git diff main...HEAD` / `git diff HEAD~1` if there's no upstream), and also `git diff HEAD` to include working-tree changes.
 
 ## Finder budget
 
-Count the diff's added + removed lines (from the `bb_get` diff, or `git diff --numstat` locally). Spawn about `ceil(lines / 150)` finder subagents, clamped to **min 2, max 8** — scale your investigation depth to the diff size rather than using a fixed large fleet.
+Count the diff's added + removed lines (from `gh pr diff`, or `git diff --numstat` locally). Spawn about `ceil(lines / 150)` finder subagents, clamped to **min 2, max 8** — scale your investigation depth to the diff size rather than using a fixed large fleet.
 
 ## Phase 1 — Find candidates (3 correctness angles + 3 cleanup angles + 1 altitude angle + 1 conventions angle, up to 6 each)
 
@@ -76,27 +82,25 @@ Dedup near-duplicates (same defect, same location, same reason → keep one). Fo
 
 Keep **CONFIRMED and PLAUSIBLE**. Drop REFUTED.
 
-## Output — post inline comments to Bitbucket
+## Output — post inline comments to GitHub
 
-Keep at most **10 findings**, ranked most-severe first. Post **each finding as its own inline comment**, anchored to the file and line it is about, with `mcp__bitbucketMcp__bb_post`:
+Keep at most **10 findings**, ranked most-severe first. Post **each finding as its own inline review comment**, anchored to the file and line it is about, with one `gh api` call per finding, in exactly this shape (fields as `-f`/`-F` flags; do not pipe JSON or use a heredoc, the permission checker rejects those):
 
 ```
-path: /repositories/{workspace}/{repo_slug}/pullrequests/{id}/comments
-body: {
-  "content": { "raw": "<the finding>" },
-  "inline": { "path": "<filepath as it appears in the diff>", "to": <new-side line number> }
-}
+gh api repos/OWNER/REPO/pulls/N/comments --method POST -f commit_id=<headRefOid> -f path=<filepath> -F line=<line number> -f side=RIGHT -f body='<the finding>'
 ```
 
-Anchor rules (Bitbucket rejects or misplaces the comment otherwise):
-- `inline.path` is the full path within the repo exactly as it appears in the diff header (no leading `a/` or `b/`)
-- A line added by the PR, or an unchanged context line: use `"to": <line number in the new file>`
-- A line deleted by the PR: use `"from": <line number in the old file>` instead of `to`
-- One line only — pick the single line most relevant to the issue, never a range
-- The line must be part of a hunk in the PR diff (added, deleted, or context). If the best line is not in the diff, anchor to the nearest line in the same file that is
+The body goes in single quotes and may span several lines; write an apostrophe inside it as `'\''`.
+
+Anchor rules (GitHub rejects the comment with 422 otherwise):
+- `path` is the full path within the repo exactly as it appears in the diff header (no leading `a/` or `b/`)
+- A line added by the PR, or an unchanged context line: `side=RIGHT` and `line` = the line number in the new file
+- A line deleted by the PR: `side=LEFT` and `line` = the line number in the old file
+- One line only — pick the single line most relevant to the issue, never a range (no `start_line`)
+- The line must be part of a hunk in the PR diff (added, deleted, or context). If the best line is not in the diff, anchor to the nearest line in the same file that is. If GitHub still answers 422, retry once on a changed line of the same hunk
 - Post the comments one at a time, most-severe first. Do not post a general (non-inline) summary comment when there are findings — the inline comments are the review
 
-Before writing any comment, load the `code-review-bitbucket:review-comment-style` skill with the Skill tool and follow it exactly. Every inline comment is one short, human-sounding paragraph (two or three sentences, at most 90 words): the problem and its consequence, the cause, then the fix. No title line, no bold, no "Failure:" section, no before/after narration. Quote the rule when the finding is a convention violation. Example:
+Before writing any comment, load the `code-review-github:review-comment-style` skill with the Skill tool and follow it exactly. Every inline comment is one short, human-sounding paragraph (two or three sentences, at most 90 words): the problem and its consequence, the cause, then the fix. No title line, no bold, no "Failure:" section, no before/after narration. Quote the rule when the finding is a convention violation. Example:
 
 ---
 
@@ -106,7 +110,7 @@ _Created with Claude Code_
 
 ---
 
-Only when **no findings** survive verification, post a single general (non-inline) comment:
+Only when **no findings** survive verification, post a single general (non-inline) comment with `gh api repos/OWNER/REPO/issues/N/comments --method POST -f body='...'` holding:
 
 ---
 
@@ -134,5 +138,5 @@ Every comment — each inline finding and the no-issues comment — ends with th
 ## Notes
 
 - This is a code-reading review only. Do not run tests, linters, type checkers, builds, or any other commands — read the diff and the surrounding code, and reason about it. Build signal and test results are produced separately and are not relevant to this review
-- Use the Bitbucket MCP tools (`mcp__bitbucketMcp__bb_get` to read PRs, diffs, comments, and history; `mcp__bitbucketMcp__bb_post` to create comments) to interact with Bitbucket, rather than WebFetch
+- Use only the `gh` commands shown above to talk to GitHub, rather than WebFetch. Never call `gh api` on any other path, and never use `--method` other than GET except for the comment POSTs above
 - Each finding is anchored inline to its line, so no diff links are needed inside the comment. When a finding rests on another file or on a CLAUDE.md rule, name the file path (and quote the rule) so a reader can find it

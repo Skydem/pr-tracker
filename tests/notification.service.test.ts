@@ -27,7 +27,7 @@ vi.mock("../src/services/slack.service.js", () => ({
 
 vi.mock("../src/services/user.service.js", () => ({
   userService: {
-    getUserByBitbucketUuid: vi.fn(),
+    getUserByGithubId: vi.fn(),
   },
 }));
 

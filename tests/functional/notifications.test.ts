@@ -12,7 +12,7 @@ import {
   mockDbPRs,
   mockDbReviewers,
   createPRWithReviewers,
-} from "../fixtures/bitbucket-payloads.js";
+} from "../fixtures/github-payloads.js";
 
 // =============================================================================
 // Mock Setup - vi.mock is hoisted, so define mocks inside factory

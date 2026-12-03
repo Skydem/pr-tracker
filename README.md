@@ -1,14 +1,14 @@
 # PR Tracker
 
-Pull Request tracking application that monitors Bitbucket Cloud PRs and sends Slack notifications to keep your team informed about code reviews.
+Pull Request tracking application that monitors GitHub pull requests and sends Slack notifications to keep your team informed about code reviews.
 
 ## Features
 
 - Tracks PR events (created, updated, approved, changes requested, comments, merged, declined)
 - Sends Slack DM notifications to relevant team members
 - Slash commands to check PR status and pending reviews
-- Commit-level re-review: authors ask reviewers to look at the commits from any commit to the latest, copy a Bitbucket link to exactly those commits, and reviewers mark them reviewed from the dashboard, Slack, or by pasting the link
-- Automatic user linking via email matching between Bitbucket and Slack
+- Commit-level re-review: authors ask reviewers to look at the commits from any commit to the latest, copy a GitHub link to exactly those commits, and reviewers mark them reviewed from the dashboard, Slack, or by pasting the link
+- Automatic user linking: a new GitHub account is attached to the existing tracker user with the same name or email (keeping their Slack link), and commit emails are matched against Slack
 - Mute/unmute notifications per user
 - Admin commands for user management
 
@@ -23,7 +23,7 @@ Pull Request tracking application that monitors Bitbucket Cloud PRs and sends Sl
 
 - Node.js 22+
 - Docker and Docker Compose
-- Bitbucket Cloud workspace with webhook access
+- GitHub repositories you can add webhooks to (or an organization you own) and a fine-grained personal access token
 - Slack workspace with permission to create apps
 
 ## Quick Start
@@ -96,29 +96,29 @@ SLACK_SIGNING_SECRET=...       # Basic Information → Signing Secret
 SLACK_APP_TOKEN=xapp-...       # Basic Information → App-Level Tokens (if using Socket Mode)
 ```
 
-### 4. Configure Bitbucket Webhook
+### 4. Configure GitHub
 
-1. Go to your Bitbucket repository → **Repository settings** → **Webhooks**
-2. Click **Add webhook**
-3. Configure:
-   - Title: `PR Tracker`
-   - URL: `https://your-domain.com/webhooks/bitbucket`
-   - Triggers: Select all **Pull Request** events:
-     - Created
-     - Updated
-     - Approved
-     - Unapproved
-     - Changes request created
-     - Changes request removed
-     - Comment created
-     - Merged
-     - Declined
-4. (Optional) Set a secret and add to `.env`:
-   ```
-   WEBHOOK_SECRET=your-secret-here
-   ```
+#### Token
 
-Repeat for each repository you want to track.
+Create a **fine-grained personal access token** (GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens):
+- Resource owner: the organization that owns the repositories (the org may have to approve the token)
+- Repository access: only the tracked repositories
+- Permissions: **Pull requests: Read and write** (write is only needed for the AI review comments), **Contents: Read-only**, **Metadata: Read-only**
+
+```
+GITHUB_TOKEN=github_pat_...
+GITHUB_REPOS=acme/backend,acme/frontend   # owner/repo, comma-separated
+```
+
+#### Webhook
+
+Organization → Settings → Webhooks (covers every repository; events from repositories outside `GITHUB_REPOS` are ignored), or Repository → Settings → Webhooks for each repository:
+- Payload URL: `https://your-domain.com/webhooks/github`
+- Content type: **application/json**
+- Secret: `openssl rand -hex 32`, also stored as `GITHUB_WEBHOOK_SECRET`
+- Events: **Let me select individual events** → Pull requests, Pull request reviews, Pull request review comments, Issue comments
+
+GitHub sends a `ping` right away; it should show a green 200 under Recent Deliveries. Afterwards run `/pr admin init` once to import the PRs that were already open.
 
 ### 5. Start the Application
 
@@ -147,9 +147,11 @@ npm run dev
 
 ### Account Linking
 
-Users are automatically linked when their Bitbucket email matches their Slack email. For users with different emails, an admin can manually link accounts:
+The first time a GitHub account shows up, the tracker reads its profile name and attaches it to the existing tracker user with the same name or email (keeping their Slack link, mute and watcher settings); otherwise it creates a user and tries to match it to Slack by name, and later by the email on their commits. When that guesses wrong or not at all, an admin can fix it:
 
 ```
+/pr admin link-github <github-login> @slack-user   # before or after their first PR
+/pr admin merge "github-login" "Display Name"      # if a duplicate user was already created
 /pr admin link "Display Name" @slack-user
 ```
 
@@ -160,10 +162,10 @@ Users are automatically linked when their Bitbucket email matches their Slack em
 | `/pr help` | Show all commands |
 | `/pr my-reviews` | List PRs waiting for your review |
 | `/pr my-prs` | List your open PRs with status |
-| `/pr status workspace/repo/123` | View specific PR details |
-| `/pr nudge workspace/repo/123` | Remind pending reviewers |
-| `/pr review <bitbucket link> [pr-number]` | Authors: request a re-review from the link's first commit to the latest, picking reviewers in a private message |
-| `/pr reviewed <bitbucket link> [pr-number]` | Mark the commit or commit range in a Bitbucket link as reviewed by you |
+| `/pr status owner/repo/123` | View specific PR details |
+| `/pr nudge owner/repo/123` | Remind pending reviewers |
+| `/pr review <github link> [pr-number]` | Authors: request a re-review from the link's first commit to the latest, picking reviewers in a private message |
+| `/pr reviewed <github link> [pr-number]` | Mark the commit or commit range in a GitHub link (commit, PR commit, PR `files/A..B` range, or compare) as reviewed by you |
 | `/pr mute` | Disable DM notifications |
 | `/pr unmute` | Enable DM notifications |
 | `/pr admin` | Admin commands (requires `SLACK_ADMIN_USER_ID`) |
@@ -173,7 +175,9 @@ Users are automatically linked when their Bitbucket email matches their Slack em
 | Event | Who Gets Notified |
 |-------|-------------------|
 | PR Created | All reviewers |
-| PR Updated | Reviewers who requested changes |
+| Reviewer added later | That reviewer |
+| Review re-requested on GitHub | That reviewer (counts as a re-review request) |
+| Commits pushed | Reviewers who requested changes |
 | Changes Requested | PR author |
 | All Approved | PR author |
 | Comment Added | PR author (if commenter ≠ author) |
@@ -187,25 +191,26 @@ Users are automatically linked when their Bitbucket email matches their Slack em
 | `SLACK_SIGNING_SECRET` | Yes | Slack app signing secret |
 | `SLACK_APP_TOKEN` | No | Slack app token for Socket Mode (`xapp-...`) |
 | `SLACK_ADMIN_USER_ID` | No | Slack user ID for admin commands (`U...`) |
-| `WEBHOOK_SECRET` | No | Secret for validating Bitbucket webhooks |
+| `GITHUB_WEBHOOK_SECRET` | Recommended | Secret for validating GitHub webhooks (`X-Hub-Signature-256`); unset means unverified |
+| `GITHUB_TOKEN` | Recommended | Fine-grained PAT; needed for commit tracking, user names, `/pr admin init` and the AI review |
+| `GITHUB_REPOS` | Recommended | Tracked repositories as `owner/repo`, comma-separated; webhooks for other repositories are ignored |
 | `PORT` | No | Server port (default: 3000) |
 | `AI_REVIEW_REPO_PATH` | No | Absolute path to a checkout of the reviewed repo; enables the dashboard's "Request AI review" button |
-| `AI_REVIEW_PLUGIN_PATH` | No | Claude Code plugin holding the review command (default: `ai-review/code-review-bitbucket` in this repo) |
-| `AI_REVIEW_COMMAND` | No | Slash command to run (default: `/code-review-bitbucket:code-review`) |
+| `AI_REVIEW_PLUGIN_PATH` | No | Claude Code plugin holding the review command (default: `ai-review/code-review-github` in this repo) |
+| `AI_REVIEW_COMMAND` | No | Slash command to run (default: `/code-review-github:code-review`) |
 | `AI_REVIEW_CLAUDE_BIN` | No | Claude Code binary (default: `claude`) |
-| `AI_REVIEW_BITBUCKET_MCP_COMMAND` | No | Command starting the Bitbucket MCP server (default: `npx -y @aashari/mcp-server-atlassian-bitbucket`; the Docker image uses its preinstalled `mcp-atlassian-bitbucket`) |
-| `AI_REVIEW_BITBUCKET_EMAIL` / `AI_REVIEW_BITBUCKET_API_TOKEN` | No | Credentials for the review's MCP server; the token must include `write:pullrequest` to post the comment (default: `BITBUCKET_EMAIL` / `BITBUCKET_API_TOKEN`) |
+| `AI_REVIEW_GITHUB_TOKEN` | No | Token the review's `gh` CLI uses; needs Pull requests: Read and write (default: `GITHUB_TOKEN`) |
 | `AI_REVIEW_TIMEOUT_MINUTES` | No | Kill a review that runs longer than this (default: 30) |
 | `APP_UID` / `APP_GID` | No | Host uid/gid the app container runs as, so it can use the mounted `~/.claude` credentials (default: 1000) |
 
 ## AI Code Review
 
-When `AI_REVIEW_REPO_PATH` is set, a developer signed in with Slack sees **Request AI review** on their own open pull requests. The tracker runs the review command shipped in `ai-review/code-review-bitbucket` (`/code-review-bitbucket:code-review`, always on Opus at medium effort) headless from that checkout, so the command can load the repo's skills and CLAUDE.md files; the command reads the diff through the Bitbucket MCP server and posts each finding as an inline comment on the line it concerns, or a single general comment when nothing is found. It is a code-reading review: the headless session has no shell, so it never runs tests, linters or builds.
+When `AI_REVIEW_REPO_PATH` is set, a developer signed in with Slack sees **Request AI review** on their own open pull requests. The tracker runs the review command shipped in `ai-review/code-review-github` (`/code-review-github:code-review`, always on Opus at medium effort) headless from that checkout, so the command can load the repo's skills and CLAUDE.md files; the command reads the diff with the `gh` CLI and posts each finding as an inline review comment on the line it concerns, or a single general comment when nothing is found. It is a code-reading review: the only shell commands the headless session may run are `gh pr view/diff` and `gh api` on that one pull request, so it never runs tests, linters or builds.
 
 Rules:
 - Only the PR author can request it, and each PR gets one review. Only a failed run can be retried.
 - Reviews run one at a time; the dashboard shows `queued` / `running` / `AI reviewed` / `failed` on the PR row and the author gets a Slack DM when it finishes.
-- The Docker image ships the Claude Code CLI and mounts your `~/.claude` (OAuth login, settings, project memory); run `claude` once on the host to log in. Bitbucket access uses `AI_REVIEW_BITBUCKET_EMAIL` / `AI_REVIEW_BITBUCKET_API_TOKEN`, falling back to `BITBUCKET_EMAIL` / `BITBUCKET_API_TOKEN`; the token must be allowed to write pull request comments.
+- The Docker image ships the Claude Code CLI and mounts your `~/.claude` (OAuth login, settings, project memory); run `claude` once on the host to log in. GitHub access uses `AI_REVIEW_GITHUB_TOKEN`, falling back to `GITHUB_TOKEN`; the token must be allowed to write pull request comments. The image ships a pinned `gh` CLI.
 
 ## Health Check
 
@@ -219,7 +224,7 @@ curl http://localhost:3000/health
 
 ### Users not receiving notifications
 
-1. Check if user is auto-linked (emails must match between Bitbucket and Slack)
+1. Check `/pr admin users`: is the person's tracker user linked to both a GitHub login and Slack? Fix with `/pr admin link-github` or `/pr admin merge`
 2. If emails differ, admin can link manually: `/pr admin link "Name" @user`
 3. Verify the bot has permission to DM the user
 4. Check if user has muted notifications: `/pr unmute`

@@ -7,25 +7,22 @@ vi.mock("../src/config/env.js", () => ({
   config: {
     aiReview: {
       repoPath: "/tmp",
-      pluginPath: "/app/ai-review/code-review-bitbucket",
-      command: "/code-review-bitbucket:code-review",
+      pluginPath: "/app/ai-review/code-review-github",
+      command: "/code-review-github:code-review",
       claudeBin: "tests/fixtures/fake-claude.sh",
-      bitbucketMcpCommand: "npx -y @aashari/mcp-server-atlassian-bitbucket",
       timeoutMinutes: 30,
-      bitbucketEmail: "reviewer@acme.test",
-      bitbucketApiToken: "review-token-456",
+      githubToken: "review-token-456",
     },
-    bitbucket: { workspace: "acme", email: "bot@acme.test", apiToken: "token-123", repos: [] },
   },
 }));
 
 import { config } from "../src/config/env.js";
 import { ClaudeReviewRunner, AI_REVIEW_MODEL, AI_REVIEW_EFFORT } from "../src/services/ai-review-runner.js";
 
-const target = { workspaceSlug: "acme", repositorySlug: "backend", bitbucketId: 482 };
+const target = { workspaceSlug: "acme", repositorySlug: "backend", number: 482 };
 
 describe("ClaudeReviewRunner.buildArgs", () => {
-  it("runs the review command headless on Opus at medium effort with only read tools and the Bitbucket MCP", () => {
+  it("runs the review command headless on Opus at medium effort with read tools and gh scoped to the one PR", () => {
     const args = new ClaudeReviewRunner().buildArgs(target);
 
     expect(AI_REVIEW_MODEL).toBe("opus");
@@ -35,36 +32,36 @@ describe("ClaudeReviewRunner.buildArgs", () => {
     expect(args.slice(args.indexOf("--effort"), args.indexOf("--effort") + 2)).toEqual(["--effort", "medium"]);
     expect(args.slice(args.indexOf("--plugin-dir"), args.indexOf("--plugin-dir") + 2)).toEqual([
       "--plugin-dir",
-      "/app/ai-review/code-review-bitbucket",
+      "/app/ai-review/code-review-github",
     ]);
     expect(args).toContain("--strict-mcp-config");
+    expect(args).not.toContain("--mcp-config");
     expect(args[args.indexOf("--append-system-prompt") + 1]).toMatch(/never stop to ask/i);
-    expect(args.at(-1)).toBe("/code-review-bitbucket:code-review acme/backend/482");
+    expect(args.at(-1)).toBe("/code-review-github:code-review acme/backend/482");
 
     const allowed = args[args.indexOf("--allowedTools") + 1]!.split(",");
-    expect(allowed).toContain("mcp__bitbucketMcp__bb_get");
-    expect(allowed).toContain("mcp__bitbucketMcp__bb_post");
+    expect(allowed).toEqual(
+      expect.arrayContaining([
+        "Read",
+        "Bash(gh pr view 482 --repo acme/backend:*)",
+        "Bash(gh pr diff 482 --repo acme/backend:*)",
+        "Bash(gh api repos/acme/backend/pulls/482/comments:*)",
+        "Bash(gh api repos/acme/backend/issues/482/comments:*)",
+      ])
+    );
     expect(allowed).not.toContain("Bash");
+    expect(allowed.filter((tool) => tool.startsWith("Bash(")).every((tool) => tool.includes("482"))).toBe(true);
 
     const disallowed = args[args.indexOf("--disallowedTools") + 1]!.split(",");
-    expect(disallowed).toEqual(expect.arrayContaining(["Bash", "Edit", "Write"]));
+    expect(disallowed).toEqual(expect.arrayContaining(["Edit", "Write", "WebFetch"]));
   });
 
-  it("builds the Bitbucket MCP server from the review's Bitbucket credentials", () => {
-    const json = JSON.parse(new ClaudeReviewRunner().mcpConfigJson());
+  it("hands the review token to gh without prompts", () => {
+    const env = new ClaudeReviewRunner().childEnv();
 
-    expect(json.mcpServers.bitbucketMcp).toEqual({
-      type: "stdio",
-      command: "npx",
-      args: ["-y", "@aashari/mcp-server-atlassian-bitbucket"],
-      env: {
-        ATLASSIAN_USER_EMAIL: "reviewer@acme.test",
-        ATLASSIAN_API_TOKEN: "review-token-456",
-        BITBUCKET_DEFAULT_WORKSPACE: "acme",
-      },
-    });
+    expect(env.GH_TOKEN).toBe("review-token-456");
+    expect(env.GH_PROMPT_DISABLED).toBe("1");
   });
-
 });
 
 describe("ClaudeReviewRunner.run", () => {
@@ -96,7 +93,7 @@ describe("ClaudeReviewRunner.run", () => {
       sessionId: "sess-1",
     });
     const receivedArgs = readFileSync(process.env.FAKE_CLAUDE_ARGS_FILE!, "utf8").split("\n");
-    expect(receivedArgs).toContain("/code-review-bitbucket:code-review acme/backend/482");
+    expect(receivedArgs).toContain("/code-review-github:code-review acme/backend/482");
   });
 
   it("fails when Claude reports an error result", async () => {

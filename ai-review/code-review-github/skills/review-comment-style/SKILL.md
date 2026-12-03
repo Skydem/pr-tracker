@@ -1,6 +1,6 @@
 ---
 name: review-comment-style
-description: How to write a pull request review comment so it reads like a short note from a senior colleague. Load it before posting any review comment to Bitbucket.
+description: How to write a pull request review comment so it reads like a short note from a senior colleague. Load it before posting any review comment to GitHub.
 ---
 
 # Review comment style

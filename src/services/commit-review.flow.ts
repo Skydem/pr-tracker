@@ -89,7 +89,7 @@ export async function markLinkReviewed(
 export function describeLinkFailure(result: Exclude<MarkFromLinkResult, { ok: true }>): string {
   switch (result.reason) {
     case "INVALID_LINK":
-      return "That is not a Bitbucket commit or pull request diff link.";
+      return "That is not a GitHub commit, PR commit or PR commit-range link.";
     case "PR_NOT_FOUND":
       return "No open pull request in the tracker contains that commit.";
     case "COMMITS_NOT_FOUND":

@@ -1,7 +1,7 @@
 {
   "name": "pr-tracker",
   "version": "1.0.0",
-  "description": "Pull Request Tracker with Bitbucket webhooks and Slack notifications",
+  "description": "Pull Request Tracker with GitHub webhooks and Slack notifications",
   "main": "dist/index.js",
   "type": "module",
   "scripts": {
@@ -14,10 +14,10 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:push": "prisma db push",
-    "backfill:push-events": "tsx scripts/backfill-push-events.ts"
+    "close:bitbucket-prs": "tsx scripts/close-bitbucket-prs.ts"
   },
   "keywords": [
-    "bitbucket",
+    "github",
     "slack",
     "pull-request",
     "tracker"

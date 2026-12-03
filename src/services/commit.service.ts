@@ -1,6 +1,8 @@
 import type { PRCommit, PullRequest } from "@prisma/client";
+import type { GitHubCommit } from "../types/github.types.js";
 import { prisma } from "../db/client.js";
-import { bitbucketApiService } from "./bitbucket-api.service.js";
+import { githubApiService } from "./github-api.service.js";
+import { userService } from "./user.service.js";
 import {
   branchMatchesIssueKey,
   commitsInRange,
@@ -59,15 +61,16 @@ const EVENT_HASH_LIMIT = 50;
 
 export class CommitService {
   async syncCommits(pullRequestId: string, now: Date = new Date()): Promise<SyncResult> {
-    if (!bitbucketApiService.hasCredentials()) return EMPTY_SYNC;
+    if (!githubApiService.hasCredentials()) return EMPTY_SYNC;
 
     const pr = await prisma.pullRequest.findUnique({ where: { id: pullRequestId } });
-    if (!pr) return EMPTY_SYNC;
+    if (!pr || pr.provider !== "GITHUB") return EMPTY_SYNC;
 
     const repo = repoRefOf(pr);
-    const remote = (
-      await bitbucketApiService.getPullRequestCommits(repo.workspace, repo.repo, pr.bitbucketId)
-    ).reverse();
+    const remote = (await githubApiService.getPullRequestCommits(repo.workspace, repo.repo, pr.bitbucketId)).map(
+      toStoredCommitShape
+    );
+    await this.rememberAuthorEmails(remote);
 
     const existing = await prisma.pRCommit.findMany({ where: { pullRequestId } });
     const isInitialSync = existing.length === 0;
@@ -143,6 +146,19 @@ export class CommitService {
     }
   }
 
+  private async rememberAuthorEmails(commits: RemoteCommit[]): Promise<void> {
+    const seen = new Set<number>();
+    for (const commit of commits) {
+      if (commit.githubAuthorId === null || seen.has(commit.githubAuthorId) || !commit.email) continue;
+      seen.add(commit.githubAuthorId);
+      try {
+        await userService.rememberEmail(commit.githubAuthorId, commit.email);
+      } catch (error) {
+        console.error("[CommitService] Failed to remember author email:", error);
+      }
+    }
+  }
+
   private async extendOpenRequests(
     pullRequestId: string,
     activeKeys: Set<string>,
@@ -197,10 +213,10 @@ export class CommitService {
   }
 
   async backfillOpenPullRequests(): Promise<{ synced: number; failed: number }> {
-    if (!bitbucketApiService.hasCredentials()) return { synced: 0, failed: 0 };
+    if (!githubApiService.hasCredentials()) return { synced: 0, failed: 0 };
 
     const missing = await prisma.pullRequest.findMany({
-      where: { state: "OPEN", commits: { none: {} } },
+      where: { provider: "GITHUB", state: "OPEN", commits: { none: {} } },
       select: { id: true },
     });
 
@@ -402,8 +418,11 @@ export class CommitService {
 
     if (linkedPrId !== null) {
       pullRequest = await this.findOpenPRByNumber(linkRepo, linkedPrId);
-    } else if (parsed.kind === "commit") {
-      const candidates = await this.candidatePRsForCommit(linkRepo, parsed.hash);
+    } else {
+      const candidates = await this.candidatePRsForCommit(
+        linkRepo,
+        parsed.kind === "commit" ? parsed.hash : parsed.headHash
+      );
       const preferred = candidates.find((candidate) => candidate.id === preferredPullRequestId);
 
       if (preferred) {
@@ -423,8 +442,6 @@ export class CommitService {
       } else {
         pullRequest = candidates[0] ?? null;
       }
-    } else {
-      pullRequest = null;
     }
 
     if (!pullRequest) return { ok: false, reason: "PR_NOT_FOUND" };
@@ -455,7 +472,7 @@ export class CommitService {
     const select = (commits: PRCommit[]) =>
       parsed.kind === "commit"
         ? commits.filter((commit) => hashMatches(commit.hash, parsed.hash))
-        : commitsInRange(commits, parsed.headHash, parsed.baseHash);
+        : rangeEitherWay(commits, parsed.headHash, parsed.baseHash);
 
     const stored = select(await this.activeCommits(pullRequestId));
     if (stored.length > 0) return stored;
@@ -465,13 +482,13 @@ export class CommitService {
   }
 
   private async findOpenPRByNumber(repo: RepoRef, bitbucketId: number): Promise<PullRequest | null> {
-    const prs = await prisma.pullRequest.findMany({ where: { bitbucketId, state: "OPEN" } });
+    const prs = await prisma.pullRequest.findMany({ where: { provider: "GITHUB", bitbucketId, state: "OPEN" } });
     return prs.find((pr) => isSameRepo(repoRefOf(pr), repo)) ?? null;
   }
 
   private async candidatePRsForCommit(repo: RepoRef, hash: string): Promise<PullRequest[]> {
     const stored = await prisma.pRCommit.findMany({
-      where: { hash: { startsWith: hash }, removedAt: null, pullRequest: { state: "OPEN" } },
+      where: { hash: { startsWith: hash }, removedAt: null, pullRequest: { provider: "GITHUB", state: "OPEN" } },
       include: { pullRequest: true },
     });
 
@@ -483,7 +500,7 @@ export class CommitService {
     const issueKey = message ? extractIssueKey(message) : null;
     if (issueKey === null) return storedPRs;
 
-    const openPRs = await prisma.pullRequest.findMany({ where: { state: "OPEN" } });
+    const openPRs = await prisma.pullRequest.findMany({ where: { provider: "GITHUB", state: "OPEN" } });
     const keyPRs = openPRs.filter(
       (pr) => isSameRepo(repoRefOf(pr), repo) && branchMatchesIssueKey(pr.sourceBranch, issueKey)
     );
@@ -497,15 +514,49 @@ export class CommitService {
   }
 
   private async fetchCommitMessage(repo: RepoRef, hash: string): Promise<string | null> {
-    if (!bitbucketApiService.hasCredentials()) return null;
+    if (!githubApiService.hasCredentials()) return null;
     try {
-      const commit = await bitbucketApiService.getCommit(repo.workspace, repo.repo, hash);
-      return commit?.message ?? null;
+      const commit = await githubApiService.getCommit(repo.workspace, repo.repo, hash);
+      return commit?.commit.message ?? null;
     } catch (error) {
       console.error(`[CommitService] Failed to fetch commit ${hash}:`, error);
       return null;
     }
   }
+}
+
+interface RemoteCommit {
+  hash: string;
+  message: string;
+  date: string;
+  author: { raw: string };
+  parents: { hash: string }[];
+  githubAuthorId: number | null;
+  email: string | null;
+}
+
+function toStoredCommitShape(commit: GitHubCommit): RemoteCommit {
+  const author = commit.commit.author ?? commit.commit.committer ?? null;
+  const name = author?.name ?? commit.author?.login ?? "unknown";
+  const email = author?.email ?? null;
+  return {
+    hash: commit.sha,
+    message: commit.commit.message,
+    date: author?.date ?? new Date().toISOString(),
+    author: { raw: email ? `${name} <${email}>` : name },
+    parents: commit.parents.map((parent) => ({ hash: parent.sha })),
+    githubAuthorId: commit.author?.id ?? null,
+    email,
+  };
+}
+
+function rangeEitherWay<T extends PRCommit>(commits: T[], headHash: string, baseHash: string): T[] {
+  const head = commits.find((commit) => hashMatches(commit.hash, headHash));
+  const base = commits.find((commit) => hashMatches(commit.hash, baseHash));
+  const isReversed = head !== undefined && base !== undefined && head.position < base.position;
+  const forward = isReversed ? [] : commitsInRange(commits, headHash, baseHash);
+  if (forward.length > 0) return forward;
+  return commitsInRange(commits, baseHash, headHash);
 }
 
 function uniqueById<T extends { id: string }>(items: T[]): T[] {

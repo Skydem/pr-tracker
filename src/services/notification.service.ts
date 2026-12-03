@@ -50,6 +50,22 @@ export class NotificationService {
     }
   }
 
+  async notifyAddedReviewers(pr: PRWithReviewers, reviewerUserIds: string[]): Promise<void> {
+    try {
+      const { blocks, text } = slackService.buildPRCreatedMessage(pr);
+      const targets = pr.reviewers.filter((reviewer) => reviewerUserIds.includes(reviewer.userId));
+
+      for (const reviewer of targets) {
+        const slackUserId = reviewer.user.slackUserId;
+        if (slackUserId && !(await this.isUserMuted(slackUserId))) {
+          await slackService.sendDM(slackUserId, blocks, text);
+        }
+      }
+    } catch (error) {
+      console.error(`[NotificationService] Failed to notify added reviewers for PR ${pr.id}:`, error);
+    }
+  }
+
   async notifyReviewersOnPRUpdated(pr: PRWithReviewers): Promise<void> {
     try {
       const reviewersWithChangesRequested = await prService.getReviewersWithStatus(
@@ -115,13 +131,13 @@ export class NotificationService {
 
   async notifyAuthorOnComment(
     pr: PRWithReviewers,
-    commenterUuid: string,
+    commenterGithubId: number,
     commenterName: string
   ): Promise<void> {
     try {
       const authorUser = await prismaUserById(pr.authorId);
 
-      if (!authorUser?.bitbucketUuid || authorUser.bitbucketUuid === commenterUuid) {
+      if (!authorUser || authorUser.githubId === commenterGithubId) {
         return;
       }
 
@@ -141,14 +157,14 @@ export class NotificationService {
 
   async notifyAuthorOnBatchedComments(
     pr: PRWithReviewers,
-    commenterUuid: string,
+    commenterGithubId: number,
     commenterName: string,
     commentCount: number
   ): Promise<void> {
     try {
       const authorUser = await prismaUserById(pr.authorId);
 
-      if (!authorUser?.bitbucketUuid || authorUser.bitbucketUuid === commenterUuid) {
+      if (!authorUser || authorUser.githubId === commenterGithubId) {
         return;
       }
 

@@ -11,6 +11,8 @@ model User {
   id                 String   @id @default(uuid())
   bitbucketUuid      String?  @unique
   bitbucketEmail     String?  @unique
+  githubId           Int?     @unique
+  githubLogin        String?  @unique
   slackUserId        String?  @unique
   displayName        String
   notificationsMuted Boolean  @default(false)
@@ -28,6 +30,7 @@ model User {
 
 model PullRequest {
   id             String   @id @default(uuid())
+  provider       GitProvider @default(BITBUCKET)
   bitbucketId    Int
   repositorySlug String
   workspaceSlug  String
@@ -49,7 +52,7 @@ model PullRequest {
   commits   PRCommit[]
   commitReviewMarks CommitReviewMark[]
 
-  @@unique([bitbucketId, repositorySlug, workspaceSlug])
+  @@unique([provider, bitbucketId, repositorySlug, workspaceSlug])
 }
 
 model PRReviewer {
@@ -137,6 +140,11 @@ enum AiReviewStatus {
   RUNNING
   COMPLETED
   FAILED
+}
+
+enum GitProvider {
+  BITBUCKET
+  GITHUB
 }
 
 enum PRState {

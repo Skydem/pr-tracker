@@ -6,14 +6,12 @@ vi.mock("../src/config/env.js", () => ({
       repoPath: "/srv/shiplink",
       repositorySlug: "backend",
       pluginPath: "",
-      command: "/code-review-bitbucket:code-review",
+      command: "/code-review-github:code-review",
       claudeBin: "claude",
-      bitbucketMcpCommand: "mcp-atlassian-bitbucket",
       timeoutMinutes: 30,
-      bitbucketEmail: "reviewer@acme.test",
-      bitbucketApiToken: "review-token-456",
+      githubToken: "review-token-456",
     },
-    bitbucket: { workspace: "acme", email: "", apiToken: "", repos: [] },
+    github: { token: "", repos: [], webhookSecret: "", apiUrl: "https://api.github.com" },
   },
 }));
 
@@ -173,7 +171,7 @@ describe("AiReviewService.request", () => {
       data: { pullRequestId: "pr-1", requestedById: author, model: "opus" },
       select: { id: true },
     });
-    expect(runner.run).toHaveBeenCalledWith({ workspaceSlug: "acme", repositorySlug: "backend", bitbucketId: 482 });
+    expect(runner.run).toHaveBeenCalledWith({ workspaceSlug: "acme", repositorySlug: "backend", number: 482 });
 
     const updates = vi.mocked(prisma.aiReview.update).mock.calls.map((call) => call[0].data);
     expect(updates[0]).toMatchObject({ status: "RUNNING" });
@@ -262,7 +260,7 @@ describe("AiReviewService.request", () => {
     release();
     await service.idle();
     expect(runner.run).toHaveBeenCalledTimes(2);
-    expect(runner.run.mock.calls[1]![0]).toMatchObject({ bitbucketId: 483 });
+    expect(runner.run.mock.calls[1]![0]).toMatchObject({ number: 483 });
   });
 });
 

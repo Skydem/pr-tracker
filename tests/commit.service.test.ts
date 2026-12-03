@@ -1,17 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { prisma } from "../src/db/client.js";
-import { bitbucketApiService } from "../src/services/bitbucket-api.service.js";
+import { githubApiService } from "../src/services/github-api.service.js";
+import { userService } from "../src/services/user.service.js";
 import { CommitService } from "../src/services/commit.service.js";
 import { patchKeys } from "../src/utils/commit-links.js";
 
 const NOW = new Date("2026-11-06T12:00:00Z");
 const AUTHOR = "Tomasz Torbus <tomasz.torbus@shiplink.se>";
 
+vi.mock("../src/services/user.service.js", () => ({
+  userService: { rememberEmail: vi.fn() },
+}));
+
 const openPR = {
   id: "pr-1",
+  provider: "GITHUB",
   bitbucketId: 2088,
   title: "Source tabs",
-  url: "https://bitbucket.org/shiplink/shiplink/pull-requests/2088",
+  url: "https://github.com/shiplink/shiplink/pull/2088",
   workspaceSlug: "shiplink",
   repositorySlug: "Shiplink",
   sourceBranch: "feature/SHIP-467",
@@ -25,12 +31,21 @@ const otherPR = {
   id: "pr-2",
   bitbucketId: 2090,
   title: "Release",
-  url: "https://bitbucket.org/shiplink/shiplink/pull-requests/2090",
+  url: "https://github.com/shiplink/shiplink/pull/2090",
   sourceBranch: "release/2026.11",
 };
 
-function remoteCommit(hash: string, parent: string, message: string, date: string) {
-  return { hash, message, date, author: { raw: AUTHOR }, parents: [{ hash: parent }] };
+function remoteCommit(hash: string, parent: string, message: string, date: string, githubAuthorId: number | null = null) {
+  return {
+    sha: hash,
+    commit: { message, author: { name: "Tomasz Torbus", email: "tomasz.torbus@shiplink.se", date } },
+    author: githubAuthorId === null ? null : { id: githubAuthorId, login: "tomasz" },
+    parents: [{ sha: parent }],
+  };
+}
+
+function newestFirst<T>(commits: T[]): T[] {
+  return [...commits].reverse();
 }
 
 function storedCommits(specs: { hash: string; parent: string; message: string; firstSeenAt?: Date }[]) {
@@ -61,28 +76,47 @@ describe("CommitService", () => {
 
   beforeEach(() => {
     service = new CommitService();
-    vi.mocked(bitbucketApiService.hasCredentials).mockReturnValue(true);
+    vi.mocked(githubApiService.hasCredentials).mockReturnValue(true);
   });
 
   describe("syncCommits", () => {
     it("stores a pull request's commits oldest first, dated by when they were written on the first sync", async () => {
       vi.mocked(prisma.pullRequest.findUnique).mockResolvedValue(openPR as never);
       vi.mocked(prisma.pRCommit.findMany).mockResolvedValue([]);
-      vi.mocked(bitbucketApiService.getPullRequestCommits).mockResolvedValue([
+      vi.mocked(githubApiService.getPullRequestCommits).mockResolvedValue(newestFirst([
         remoteCommit("bbbb2222", "aaaa1111", "[SHIP-467] second\n", "2026-10-29T10:00:00Z"),
         remoteCommit("aaaa1111", "base0000", "[SHIP-467] first\n", "2026-10-28T10:00:00Z"),
-      ]);
+      ]));
 
       const result = await service.syncCommits("pr-1", NOW);
 
       expect(result).toEqual({ created: 2, extended: [] });
-      expect(bitbucketApiService.getPullRequestCommits).toHaveBeenCalledWith("shiplink", "shiplink", 2088);
+      expect(githubApiService.getPullRequestCommits).toHaveBeenCalledWith("shiplink", "shiplink", 2088);
       const rows = vi.mocked(prisma.pRCommit.createMany).mock.calls[0]![0]!.data as { hash: string; position: number; firstSeenAt: Date }[];
       expect(rows.map((row) => [row.hash, row.position])).toEqual([
         ["aaaa1111", 0],
         ["bbbb2222", 1],
       ]);
       expect(rows[0]!.firstSeenAt).toEqual(new Date("2026-10-28T10:00:00Z"));
+    });
+
+    it("learns a GitHub author's email from their commits", async () => {
+      vi.mocked(prisma.pullRequest.findUnique).mockResolvedValue(openPR as never);
+      vi.mocked(prisma.pRCommit.findMany).mockResolvedValue([]);
+      vi.mocked(githubApiService.getPullRequestCommits).mockResolvedValue([
+        remoteCommit("aaaa1111", "base0000", "[SHIP-467] first", "2026-10-28T10:00:00Z", 77),
+      ] as never);
+
+      await service.syncCommits("pr-1", NOW);
+
+      expect(userService.rememberEmail).toHaveBeenCalledWith(77, "tomasz.torbus@shiplink.se");
+    });
+
+    it("never syncs a Bitbucket-era pull request", async () => {
+      vi.mocked(prisma.pullRequest.findUnique).mockResolvedValue({ ...openPR, provider: "BITBUCKET" } as never);
+
+      expect(await service.syncCommits("pr-1", NOW)).toEqual({ created: 0, extended: [] });
+      expect(githubApiService.getPullRequestCommits).not.toHaveBeenCalled();
     });
 
     it("carries review history across a rebase and only treats genuinely new commits as new", async () => {
@@ -92,11 +126,11 @@ describe("CommitService", () => {
         { hash: "old2", parent: "old1", message: "[SHIP-467] fixes", firstSeenAt: new Date("2026-10-29T12:00:00Z") },
       ]);
       vi.mocked(prisma.pRCommit.findMany).mockResolvedValue(original as never);
-      vi.mocked(bitbucketApiService.getPullRequestCommits).mockResolvedValue([
+      vi.mocked(githubApiService.getPullRequestCommits).mockResolvedValue(newestFirst([
         remoteCommit("new3", "new2", "[SHIP-467] fixes", "2026-11-06T11:00:00Z"),
         remoteCommit("new2", "new1", "[SHIP-467] fixes", "2026-10-29T12:00:00Z"),
         remoteCommit("new1", "base2", "[SHIP-467] source tabs", "2026-10-28T12:00:00Z"),
-      ]);
+      ]));
 
       await service.syncCommits("pr-1", NOW);
 
@@ -120,11 +154,11 @@ describe("CommitService", () => {
         { hash: "bbbb2222", parent: "aaaa1111", message: "[SHIP-467] fixes" },
       ]);
       vi.mocked(prisma.pRCommit.findMany).mockResolvedValue(existing as never);
-      vi.mocked(bitbucketApiService.getPullRequestCommits).mockResolvedValue([
+      vi.mocked(githubApiService.getPullRequestCommits).mockResolvedValue(newestFirst([
         remoteCommit("cccc3333", "bbbb2222", "[SHIP-467] more fixes", "2026-11-06T11:00:00Z"),
         remoteCommit("bbbb2222", "aaaa1111", "[SHIP-467] fixes", "2026-10-29T12:00:00Z"),
         remoteCommit("aaaa1111", "base0000", "[SHIP-467] source tabs", "2026-10-28T12:00:00Z"),
-      ]);
+      ]));
       vi.mocked(prisma.commitReviewMark.findMany).mockResolvedValue([
         { reviewerId: "u-sarah", patchKey: existing[1]!.patchKey, status: "REQUESTED", requestedById: "u-author" },
       ] as never);
@@ -140,10 +174,10 @@ describe("CommitService", () => {
       vi.mocked(prisma.pullRequest.findUnique).mockResolvedValue(openPR as never);
       const existing = storedCommits([{ hash: "aaaa1111", parent: "base0000", message: "[SHIP-467] source tabs" }]);
       vi.mocked(prisma.pRCommit.findMany).mockResolvedValue(existing as never);
-      vi.mocked(bitbucketApiService.getPullRequestCommits).mockResolvedValue([
+      vi.mocked(githubApiService.getPullRequestCommits).mockResolvedValue(newestFirst([
         remoteCommit("bbbb2222", "aaaa1111", "[SHIP-467] fixes", "2026-11-06T11:00:00Z"),
         remoteCommit("aaaa1111", "base0000", "[SHIP-467] source tabs", "2026-10-28T12:00:00Z"),
-      ]);
+      ]));
       vi.mocked(prisma.commitReviewMark.findMany).mockResolvedValue([]);
 
       const result = await service.syncCommits("pr-1", NOW);
@@ -152,10 +186,10 @@ describe("CommitService", () => {
       expect(prisma.commitReviewMark.upsert).not.toHaveBeenCalled();
     });
 
-    it("does nothing without Bitbucket credentials", async () => {
-      vi.mocked(bitbucketApiService.hasCredentials).mockReturnValue(false);
+    it("does nothing without a GitHub token", async () => {
+      vi.mocked(githubApiService.hasCredentials).mockReturnValue(false);
       expect(await service.syncCommits("pr-1", NOW)).toEqual({ created: 0, extended: [] });
-      expect(bitbucketApiService.getPullRequestCommits).not.toHaveBeenCalled();
+      expect(githubApiService.getPullRequestCommits).not.toHaveBeenCalled();
     });
   });
 
@@ -175,7 +209,7 @@ describe("CommitService", () => {
         ok: true,
         requestedIds: ["u-sarah"],
         commits: [chain[1], chain[2]],
-        link: "https://bitbucket.org/shiplink/shiplink/pull-requests/2088/diff/cccc3333cccc..aaaa1111aaaa",
+        link: "https://github.com/shiplink/shiplink/pull/2088/files/aaaa1111aaaa1111..cccc3333cccc3333",
       });
       const upserted = vi.mocked(prisma.commitReviewMark.upsert).mock.calls.map((call) => call[0].create.patchKey);
       expect(upserted).toEqual([chain[2]!.patchKey]);
@@ -246,12 +280,12 @@ describe("CommitService", () => {
     it("matches a bare commit link to the PR whose branch carries the commit's issue key", async () => {
       vi.mocked(prisma.pRCommit.findMany).mockImplementation((async (args: { where: { hash?: unknown } }) =>
         args.where.hash ? [] : chain) as never);
-      vi.mocked(bitbucketApiService.getCommit).mockResolvedValue(
+      vi.mocked(githubApiService.getCommit).mockResolvedValue(
         remoteCommit("cccc3333cccc3333", "bbbb2222bbbb2222", "[SHIP-467] more fixes\n", "2026-11-02T10:00:00Z")
       );
       vi.mocked(prisma.pullRequest.findMany).mockResolvedValue([otherPR, openPR] as never);
 
-      const result = await service.resolveLink("https://bitbucket.org/shiplink/shiplink/commits/cccc3333cccc3333");
+      const result = await service.resolveLink("https://github.com/shiplink/shiplink/commit/cccc3333cccc3333");
 
       expect(result).toMatchObject({ ok: true, pullRequest: { id: "pr-1" }, commits: [chain[2]] });
     });
@@ -262,7 +296,7 @@ describe("CommitService", () => {
         { ...chain[2], pullRequestId: "pr-2", message: "hotfix", pullRequest: otherPR },
       ] as never);
 
-      const result = await service.resolveLink("https://bitbucket.org/shiplink/shiplink/commits/cccc3333");
+      const result = await service.resolveLink("https://github.com/shiplink/shiplink/commit/cccc3333");
 
       expect(result).toMatchObject({ ok: false, reason: "AMBIGUOUS" });
       expect(result.ok === false && result.reason === "AMBIGUOUS" && result.candidates.map((c) => c.bitbucketId)).toEqual([2088, 2090]);
@@ -277,7 +311,7 @@ describe("CommitService", () => {
             ]
           : chain) as never);
 
-      const result = await service.resolveLink("https://bitbucket.org/shiplink/shiplink/commits/cccc3333", "pr-1");
+      const result = await service.resolveLink("https://github.com/shiplink/shiplink/commit/cccc3333", "pr-1");
 
       expect(result).toMatchObject({ ok: true, pullRequest: { id: "pr-1" } });
     });
@@ -287,10 +321,33 @@ describe("CommitService", () => {
       vi.mocked(prisma.pRCommit.findMany).mockResolvedValue(chain as never);
 
       const result = await service.resolveLink(
-        "https://bitbucket.org/shiplink/shiplink/pull-requests/2088/diff/cccc3333cccc..aaaa1111aaaa"
+        "https://github.com/shiplink/shiplink/pull/2088/files/aaaa1111aaaa..cccc3333cccc"
       );
 
       expect(result).toMatchObject({ ok: true, commits: [chain[1], chain[2]] });
+    });
+
+    it("still finds the commits when a range link is written newest first", async () => {
+      vi.mocked(prisma.pullRequest.findMany).mockResolvedValue([openPR] as never);
+      vi.mocked(prisma.pRCommit.findMany).mockResolvedValue(chain as never);
+
+      const result = await service.resolveLink(
+        "https://github.com/shiplink/shiplink/pull/2088/files/cccc3333cccc..aaaa1111aaaa"
+      );
+
+      expect(result).toMatchObject({ ok: true, commits: [chain[1], chain[2]] });
+    });
+
+    it("resolves a compare link through the head commit", async () => {
+      vi.mocked(prisma.pRCommit.findMany).mockImplementation((async (args: { where: { hash?: unknown } }) =>
+        args.where.hash ? [{ ...chain[2], pullRequest: openPR }] : chain) as never);
+      vi.mocked(prisma.pullRequest.findMany).mockResolvedValue([openPR] as never);
+
+      const result = await service.resolveLink(
+        "https://github.com/shiplink/shiplink/compare/aaaa1111aaaa...cccc3333cccc"
+      );
+
+      expect(result).toMatchObject({ ok: true, pullRequest: { id: "pr-1" }, commits: [chain[1], chain[2]] });
     });
 
     it("rejects links it cannot read", async () => {

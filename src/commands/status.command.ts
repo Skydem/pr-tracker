@@ -17,7 +17,7 @@ export function registerStatusCommand(app: App): void {
     if (!prIdentifier) {
       await respond({
         response_type: "ephemeral",
-        text: "Usage: `/pr status <workspace/repo/pr-id>`",
+        text: "Usage: `/pr status <owner/repo/pr-number>`",
       });
       return;
     }
@@ -32,7 +32,7 @@ export function registerStatusCommand(app: App): void {
     }
 
     const { workspaceSlug, repositorySlug, prId } = parseResult.data;
-    const pr = await prService.getPRByBitbucketId(prId, repositorySlug, workspaceSlug);
+    const pr = await prService.getPRByNumber(prId, repositorySlug, workspaceSlug);
 
     if (!pr) {
       await respond({
@@ -96,10 +96,10 @@ export function registerStatusCommand(app: App): void {
             type: "button",
             text: {
               type: "plain_text",
-              text: "View in Bitbucket",
+              text: "View on GitHub",
             },
             url: pr.url,
-            action_id: "view_pr_bitbucket",
+            action_id: "view_pr_github",
           },
         ],
       } as never);

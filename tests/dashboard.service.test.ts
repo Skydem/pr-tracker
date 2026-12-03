@@ -7,7 +7,7 @@ vi.mock("../src/config/env.js", () => ({
     slack: { botToken: "x", signingSecret: "x", appToken: "x", adminUserIds: [] },
     webhookSecret: "",
     dashboard: { staleDays: 3, hurryAfterHours: 24, hurryCooldownMinutes: 60 },
-    bitbucket: { workspace: "", email: "", apiToken: "", repos: [] },
+    github: { token: "", repos: [], webhookSecret: "", apiUrl: "https://api.github.com" },
     aiReview: { repoPath: "/srv/shiplink", repositorySlug: "backend-api" },
   },
 }));
@@ -36,7 +36,7 @@ function prRecord(overrides: Record<string, unknown> = {}) {
     id: "pr-1",
     bitbucketId: 482,
     title: "Add rate limiting to webhook ingest",
-    url: "https://bitbucket.org/acme-corp/backend-api/pull-requests/482",
+    url: "https://github.com/acme-corp/backend-api/pull/482",
     workspaceSlug: "acme-corp",
     repositorySlug: "backend-api",
     sourceBranch: "feat/rate-limit",
@@ -522,7 +522,7 @@ describe("DashboardService", () => {
           id: "pr-1",
           bitbucketId: 482,
           title: "Add rate limiting to webhook ingest",
-          url: "https://bitbucket.org/acme-corp/backend-api/pull-requests/482",
+          url: "https://github.com/acme-corp/backend-api/pull/482",
           repositorySlug: "backend-api",
           workspaceSlug: "acme-corp",
           authorId: people.john.id,
@@ -610,7 +610,7 @@ describe("DashboardService", () => {
       expect(sarah.pendingCommitCount).toBe(2);
       expect(sarah.newCommitCount).toBe(0);
       expect(sarah.pendingCommitsLink).toBe(
-        "https://bitbucket.org/acme-corp/backend-api/pull-requests/482/diff/cccc3333cccc..aaaa1111aaaa"
+        "https://github.com/acme-corp/backend-api/pull/482/files/aaaa1111aaaa1111..cccc3333cccc3333"
       );
       expect(board.pullRequests[0]!.state).toBe("AWAITING_RE_REVIEW");
     });
@@ -631,9 +631,9 @@ describe("DashboardService", () => {
       expect(sarah.state).toBe("APPROVED");
       expect(sarah.newCommitCount).toBe(1);
       expect(board.pullRequests[0]!.commits.map((c) => [c.shortHash, c.summary, c.linkToHead])).toEqual([
-        ["aaaa111", "[SHIP-1] commit 0", "https://bitbucket.org/acme-corp/backend-api/pull-requests/482/diff/cccc3333cccc..bace0000bace"],
-        ["bbbb222", "[SHIP-1] commit 1", "https://bitbucket.org/acme-corp/backend-api/pull-requests/482/diff/cccc3333cccc..aaaa1111aaaa"],
-        ["cccc333", "[SHIP-1] commit 2", "https://bitbucket.org/acme-corp/backend-api/commits/cccc3333cccc3333"],
+        ["aaaa111", "[SHIP-1] commit 0", "https://github.com/acme-corp/backend-api/pull/482/files/bace0000bace0000..cccc3333cccc3333"],
+        ["bbbb222", "[SHIP-1] commit 1", "https://github.com/acme-corp/backend-api/pull/482/files/aaaa1111aaaa1111..cccc3333cccc3333"],
+        ["cccc333", "[SHIP-1] commit 2", "https://github.com/acme-corp/backend-api/pull/482/commits/cccc3333cccc3333"],
       ]);
     });
   });

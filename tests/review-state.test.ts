@@ -143,7 +143,7 @@ describe("deriveReviewerState", () => {
     expect(deriveReviewerState("PENDING", "user-1", events)).toBe("AWAITING_FIRST_REVIEW");
   });
 
-  it("falls back to the bitbucket status when no verdict was ever logged", () => {
+  it("falls back to the stored status when no verdict was ever logged", () => {
     expect(deriveReviewerState("CHANGES_REQUESTED", "user-1", [])).toBe(
       "CHANGES_REQUESTED"
     );

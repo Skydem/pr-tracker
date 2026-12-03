@@ -17,7 +17,7 @@ export function registerMuteNotificationsCommand(app: App): void {
     if (!user) {
       await respond({
         response_type: "ephemeral",
-        text: "You haven't linked your account yet. Use `/pr link <your-bitbucket-email>` first.",
+        text: "You haven't been matched to a GitHub account yet. Ask an admin to run `/pr admin link-github <your-github-login> @you`.",
       });
       return;
     }
