@@ -30,6 +30,7 @@ const other = "u-other";
 
 const openPR = {
   id: "pr-1",
+  provider: "GITHUB",
   state: "OPEN",
   authorId: author,
   workspaceSlug: "acme",
@@ -80,6 +81,14 @@ describe("AiReviewService.request", () => {
       ...openPR,
       repositorySlug: "shiplink-backend",
     } as never);
+
+    expect(await service.request("pr-1", author)).toEqual({ ok: false, reason: "NOT_CONFIGURED" });
+    expect(prisma.aiReview.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses legacy Bitbucket pull requests even when the repo slug matches", async () => {
+    const service = new AiReviewService(runnerReturning({ ok: true, summary: "", costUsd: null, turns: null, sessionId: null }));
+    vi.mocked(prisma.pullRequest.findUnique).mockResolvedValue({ ...openPR, provider: "BITBUCKET" } as never);
 
     expect(await service.request("pr-1", author)).toEqual({ ok: false, reason: "NOT_CONFIGURED" });
     expect(prisma.aiReview.create).not.toHaveBeenCalled();

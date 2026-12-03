@@ -47,6 +47,7 @@ interface ClaudePrintResult {
   total_cost_usd?: number;
   num_turns?: number;
   session_id?: string;
+  permission_denials?: { tool_name?: string; tool_input?: { command?: string } }[];
 }
 
 export class ClaudeReviewRunner implements ReviewRunner {
@@ -175,6 +176,16 @@ export class ClaudeReviewRunner implements ReviewRunner {
       return {
         ok: false,
         error: summary ?? parsed.subtype ?? "Claude reported an error",
+        summary,
+      };
+    }
+
+    const denials = parsed.permission_denials ?? [];
+    if (denials.length > 0) {
+      const denied = denials.map((denial) => denial.tool_input?.command ?? denial.tool_name ?? "unknown").join("; ");
+      return {
+        ok: false,
+        error: `Claude was denied ${denials.length} tool call(s), so the review may be incomplete: ${denied}`.slice(0, STDERR_TAIL_CHARS),
         summary,
       };
     }

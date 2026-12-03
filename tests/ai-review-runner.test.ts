@@ -104,6 +104,19 @@ describe("ClaudeReviewRunner.run", () => {
     expect(result).toEqual({ ok: false, error: "Reached max turns", summary: "Reached max turns" });
   });
 
+  it("fails, so it can be retried, when Claude was denied a tool call", async () => {
+    process.env.FAKE_CLAUDE_MODE = "denied";
+
+    const result = await new ClaudeReviewRunner().run(target);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("denied 1 tool call");
+      expect(result.error).toContain("gh api repos/acme/other/pulls/1/comments");
+      expect(result.summary).toBe("Posted 0 comments");
+    }
+  });
+
   it("fails with the stderr tail when the process exits non-zero", async () => {
     process.env.FAKE_CLAUDE_MODE = "crash";
 

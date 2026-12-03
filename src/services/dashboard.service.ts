@@ -332,6 +332,7 @@ export class DashboardService {
   private buildPullRequest(
     record: {
       id: string;
+      provider: string;
       bitbucketId: number;
       title: string;
       url: string | null;
@@ -439,7 +440,7 @@ export class DashboardService {
             error: record.aiReview.error,
           }
         : null,
-      aiReviewEligible: aiReviewService.isEnabledFor(record.repositorySlug),
+      aiReviewEligible: aiReviewService.isEnabledFor(record),
       hurry: this.hurry(state, stateSince, record.author.id, reviewers, record.events, now),
     };
   }

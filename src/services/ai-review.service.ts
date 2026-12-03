@@ -32,10 +32,11 @@ export class AiReviewService {
     return config.aiReview.repoPath !== "" && config.aiReview.githubToken !== "";
   }
 
-  isEnabledFor(repositorySlug: string): boolean {
+  isEnabledFor(pr: { provider: string; repositorySlug: string }): boolean {
     return (
       this.isEnabled() &&
-      repositorySlug.toLowerCase() === config.aiReview.repositorySlug.toLowerCase()
+      pr.provider === "GITHUB" &&
+      pr.repositorySlug.toLowerCase() === config.aiReview.repositorySlug.toLowerCase()
     );
   }
 
@@ -52,7 +53,7 @@ export class AiReviewService {
     });
 
     if (!pr || pr.state !== "OPEN") return { ok: false, reason: "NOT_FOUND" };
-    if (!this.isEnabledFor(pr.repositorySlug)) return { ok: false, reason: "NOT_CONFIGURED" };
+    if (!this.isEnabledFor(pr)) return { ok: false, reason: "NOT_CONFIGURED" };
     if (pr.authorId !== requesterId && !options.asAdmin) return { ok: false, reason: "NOT_AUTHOR" };
 
     const existing = pr.aiReview;

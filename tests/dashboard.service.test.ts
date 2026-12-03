@@ -34,6 +34,7 @@ function reviewer(
 function prRecord(overrides: Record<string, unknown> = {}) {
   return {
     id: "pr-1",
+    provider: "GITHUB",
     bitbucketId: 482,
     title: "Add rate limiting to webhook ingest",
     url: "https://github.com/acme-corp/backend-api/pull/482",
@@ -87,6 +88,7 @@ describe("DashboardService", () => {
         }),
         prRecord({ id: "pr-2", bitbucketId: 483 }),
         prRecord({ id: "pr-3", bitbucketId: 484, repositorySlug: "other-repo" }),
+        prRecord({ id: "pr-4", bitbucketId: 485, provider: "BITBUCKET" }),
       ] as never);
 
       const board = await service.getBoard(NOW);
@@ -100,6 +102,7 @@ describe("DashboardService", () => {
       expect(board.pullRequests.find((pr) => pr.id === "pr-2")!.aiReview).toBeNull();
       expect(board.pullRequests.find((pr) => pr.id === "pr-1")!.aiReviewEligible).toBe(true);
       expect(board.pullRequests.find((pr) => pr.id === "pr-3")!.aiReviewEligible).toBe(false);
+      expect(board.pullRequests.find((pr) => pr.id === "pr-4")!.aiReviewEligible).toBe(false);
     });
 
     it("derives reviewer and headline states from status and events", async () => {
