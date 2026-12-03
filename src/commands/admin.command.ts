@@ -4,6 +4,8 @@ import { config } from "../config/env.js";
 import { isAdminSlackUser } from "../utils/admin.js";
 import { githubApiService } from "../services/github-api.service.js";
 import { importOpenPullRequests } from "../github/import.js";
+import { userService } from "../services/user.service.js";
+import { escapedMentionId, parseQuotedArgs } from "../utils/slack-args.js";
 
 export function registerAdminCommand(app: App): void {
   app.command("/pr", async ({ command, ack, respond }) => {
@@ -107,14 +109,8 @@ async function handleUsers(respond: RespondFn): Promise<void> {
   await respond({ response_type: "ephemeral", blocks, text: "Users" });
 }
 
-function parseQuotedArgs(input: string): string[] {
-  const args: string[] = [];
-  const regex = /"([^"]+)"|(\S+)/g;
-  let match;
-  while ((match = regex.exec(input)) !== null) {
-    args.push(match[1] || match[2]);
-  }
-  return args;
+async function resolveSlackUserId(arg: string): Promise<string | null> {
+  return escapedMentionId(arg) ?? (await userService.findSlackUserIdByHandle(arg));
 }
 
 async function handleForceLink(
@@ -132,7 +128,11 @@ async function handleForceLink(
     return;
   }
 
-  const cleanSlackId = slackUserId.replace(/^<@/, "").replace(/>$/, "").split("|")[0];
+  const cleanSlackId = await resolveSlackUserId(slackUserId);
+  if (!cleanSlackId) {
+    await respond({ response_type: "ephemeral", text: `:x: No Slack user found matching: ${slackUserId}` });
+    return;
+  }
 
   const user = await prisma.user.findFirst({
     where: {
@@ -178,7 +178,13 @@ async function handleLinkGithub(
   }
 
   const cleanLogin = login.replace(/^@/, "");
-  const slackId = who.startsWith("<@") ? who.replace(/^<@/, "").replace(/>$/, "").split("|")[0] : null;
+  const isMention = who.startsWith("@") || who.startsWith("<@");
+  const slackId = isMention ? await resolveSlackUserId(who) : null;
+
+  if (isMention && !slackId) {
+    await respond({ response_type: "ephemeral", text: `:x: No Slack user found matching: ${who}` });
+    return;
+  }
 
   const user = await prisma.user.findFirst({
     where: slackId ? { slackUserId: slackId } : { displayName: { equals: who, mode: "insensitive" } },

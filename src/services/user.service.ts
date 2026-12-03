@@ -246,6 +246,20 @@ export class UserService {
     );
   }
 
+  async findSlackUserIdByHandle(handle: string): Promise<string | null> {
+    const wanted = handle.replace(/^@/, "").trim().toLowerCase();
+    if (!wanted) return null;
+
+    const members = (await this.getSlackUsers()).filter((member) => !member.deleted && !member.is_bot);
+    const names = (member: SlackMember) =>
+      [member.name, member.profile?.display_name, member.profile?.real_name, member.real_name]
+        .filter((name): name is string => Boolean(name))
+        .map((name) => name.toLowerCase());
+
+    const matches = members.filter((member) => names(member).includes(wanted));
+    return matches.length === 1 ? matches[0]!.id : null;
+  }
+
   private async getSlackUsers(): Promise<SlackMember[]> {
     if (!this.slackApp) {
       return [];

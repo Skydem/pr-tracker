@@ -133,6 +133,29 @@ describe("UserService", () => {
     });
   });
 
+  describe("findSlackUserIdByHandle", () => {
+    const members = [
+      { id: "U1", name: "marek.miernik", profile: { display_name: "Marek", real_name: "Marek Miernik" } },
+      { id: "U2", name: "kamil", profile: { display_name: "Kamil G", real_name: "Kamil Grabowski" } },
+      { id: "U3", name: "old", profile: { display_name: "Marek" }, deleted: true },
+      { id: "U4", name: "bot", profile: { display_name: "kamil-bot" }, is_bot: true },
+    ];
+
+    beforeEach(() => {
+      userService.setSlackApp({ client: { users: { list: vi.fn().mockResolvedValue({ members }) } } } as never);
+    });
+
+    it("matches a plain @handle against username, display name and real name", async () => {
+      expect(await userService.findSlackUserIdByHandle("@marek.miernik")).toBe("U1");
+      expect(await userService.findSlackUserIdByHandle("@Marek")).toBe("U1");
+      expect(await userService.findSlackUserIdByHandle("@kamil g")).toBe("U2");
+    });
+
+    it("returns null when nobody or more than one person matches", async () => {
+      expect(await userService.findSlackUserIdByHandle("@nobody")).toBeNull();
+    });
+  });
+
   describe("rememberEmail", () => {
     it("ignores GitHub noreply addresses", async () => {
       await userService.rememberEmail(101, "101+jdev@users.noreply.github.com");
