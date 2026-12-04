@@ -11,7 +11,7 @@ import type { Viewer } from "../src/auth/viewer.js";
 vi.mock("../src/mcp/tools.js", () => ({
   myReviews: vi.fn(async (userId: string) => ({ text: `reviews for ${userId}` })),
   myPullRequests: vi.fn(),
-  pullRequestStatus: vi.fn(),
+  pullRequestStatus: vi.fn(async (ref: { number: number; repo?: string }) => ({ text: `status of #${ref.number}` })),
   markReviewed: vi.fn(),
   requestReReview: vi.fn(),
 }));
@@ -165,7 +165,7 @@ describe("MCP OAuth flow (HTTP)", () => {
     });
   }
 
-  async function callTool(accessToken: string, name: string) {
+  async function rpc(accessToken: string, method: string, params: Record<string, unknown>) {
     return fetch(`${base}/mcp`, {
       method: "POST",
       headers: {
@@ -173,8 +173,20 @@ describe("MCP OAuth flow (HTTP)", () => {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     });
+  }
+
+  async function callTool(accessToken: string, name: string, args: Record<string, unknown> = {}) {
+    return rpc(accessToken, "tools/call", { name, arguments: args });
+  }
+
+  async function connect(): Promise<string> {
+    const clientId = await register();
+    const { verifier, challenge } = pkcePair();
+    const code = (await approve(await startAuthorize(clientId, challenge))).searchParams.get("code")!;
+    const response = await exchange({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier });
+    return ((await response.json()) as { access_token: string }).access_token;
   }
 
   it("advertises protected resource and authorization server metadata", async () => {
@@ -188,6 +200,7 @@ describe("MCP OAuth flow (HTTP)", () => {
       registration_endpoint: `${base}/register`,
       code_challenge_methods_supported: ["S256"],
     });
+    expect(server.token_endpoint_auth_methods_supported).not.toContain("client_secret_basic");
   });
 
   it("answers an unauthenticated MCP call with 401 and the resource metadata URL", async () => {
@@ -241,6 +254,68 @@ describe("MCP OAuth flow (HTTP)", () => {
       code_verifier: verifier,
     });
     expect(replay.status).toBe(400);
+  });
+
+  it("initializes, lists the five tools with their input schemas and passes tool arguments", async () => {
+    const accessToken = await connect();
+
+    const init = await rpc(accessToken, "initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1" },
+    });
+    expect(init.status).toBe(200);
+    const initBody = (await init.json()) as { result: { serverInfo: { name: string }; instructions: string } };
+    expect(initBody.result.serverInfo.name).toBe("pr-tracker");
+
+    const list = (await (await rpc(accessToken, "tools/list", {})).json()) as {
+      result: { tools: { name: string; inputSchema: { properties?: Record<string, unknown>; required?: string[] }; annotations?: Record<string, unknown> }[] };
+    };
+    const tools = new Map(list.result.tools.map((tool) => [tool.name, tool]));
+    expect([...tools.keys()].sort()).toEqual(
+      ["mark_reviewed", "my_pull_requests", "my_reviews", "pull_request_status", "request_re_review"]
+    );
+    expect(tools.get("pull_request_status")!.inputSchema.required).toEqual(["number"]);
+    expect(Object.keys(tools.get("request_re_review")!.inputSchema.properties!)).toEqual(
+      expect.arrayContaining(["number", "repo", "from_commit", "reviewers"])
+    );
+    expect(tools.get("mark_reviewed")!.annotations).toMatchObject({ readOnlyHint: false });
+
+    const call = (await (await callTool(accessToken, "pull_request_status", { number: 21 })).json()) as {
+      result: { content: { text: string }[] };
+    };
+    expect(call.result.content[0]!.text).toBe("status of #21");
+
+    const invalid = (await (await callTool(accessToken, "pull_request_status", { number: "abc" })).json()) as {
+      result?: { isError?: boolean };
+      error?: unknown;
+    };
+    expect(invalid.error ?? invalid.result?.isError).toBeTruthy();
+  });
+
+  it("supports confidential clients that authenticate with client_secret_post", async () => {
+    const registration = await fetch(`${base}/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_name: "claude.ai", redirect_uris: [REDIRECT] }),
+    });
+    const { client_id, client_secret, client_secret_expires_at } = (await registration.json()) as {
+      client_id: string;
+      client_secret: string;
+      client_secret_expires_at: number;
+    };
+    expect(client_secret).toBeTruthy();
+    expect(client_secret_expires_at).toBe(0);
+
+    const { verifier, challenge } = pkcePair();
+    const code = (await approve(await startAuthorize(client_id, challenge))).searchParams.get("code")!;
+
+    const withoutSecret = await exchange({ grant_type: "authorization_code", client_id, code, code_verifier: verifier });
+    expect(withoutSecret.status).toBe(400);
+
+    const code2 = (await approve(await startAuthorize(client_id, challenge))).searchParams.get("code")!;
+    const withSecret = await exchange({ grant_type: "authorization_code", client_id, client_secret, code: code2, code_verifier: verifier });
+    expect(withSecret.status).toBe(200);
   });
 
   it("rejects a wrong PKCE verifier", async () => {

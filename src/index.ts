@@ -46,7 +46,11 @@ async function main() {
   );
   httpServer.use("/webhooks/github", createGitHubWebhookRouter());
   httpServer.use(attachViewer);
-  mountMcp(httpServer);
+  try {
+    mountMcp(httpServer);
+  } catch (error) {
+    console.error("MCP server: failed to start, continuing without it:", error);
+  }
   httpServer.use("/auth", createAuthRouter());
   httpServer.use("/dashboard", createDashboardRouter());
   httpServer.use("/api", createActivityApiRouter());
