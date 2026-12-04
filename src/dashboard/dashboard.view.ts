@@ -569,6 +569,47 @@ export function renderMessage(
   });
 }
 
+export interface ConsentPageInput {
+  requestToken: string;
+  redirectHost: string;
+  clientName: string | null;
+  viewer: Viewer;
+}
+
+export function renderConsent(input: ConsentPageInput): string {
+  const clientLine = input.clientName
+    ? `<p class="small muted">The app calls itself “${escapeHtml(input.clientName)}”. Anyone can pick that name, so check the address above.</p>`
+    : "";
+
+  return layout({
+    heading: "Connect Claude",
+    subheading: "",
+    picker: "",
+    tabs: "",
+    pills: "",
+    viewer: input.viewer,
+    body: `<div class="stack" style="max-width: 560px">
+  <div>
+    <p>An app at <strong class="mono">${escapeHtml(input.redirectHost)}</strong> wants to use PR Tracker as <strong>${escapeHtml(input.viewer.displayName)}</strong>.</p>
+    ${clientLine}
+    <p>It will be able to:</p>
+    <ul>
+      <li>see your review queue, your pull requests and their review status,</li>
+      <li>mark pull requests as reviewed on your behalf,</li>
+      <li>request re-reviews on your own pull requests (reviewers get a Slack message).</li>
+    </ul>
+    <p class="small muted">Only allow this if you just started connecting Claude (or another MCP client) yourself.</p>
+  </div>
+  <form method="post" action="/mcp-auth/consent" style="display: flex; gap: 10px">
+    <input type="hidden" name="req" value="${escapeHtml(input.requestToken)}">
+    <button type="submit" class="rr-cancel" name="decision" value="deny">Cancel</button>
+    <button type="submit" class="rr-submit" name="decision" value="allow">Allow</button>
+  </form>
+</div>`,
+    generatedAt: new Date(),
+  });
+}
+
 interface LayoutInput {
   heading: string;
   badge?: string;

@@ -123,7 +123,7 @@ async function readSession(req: Request): Promise<Viewer | null> {
 
   const payload = decodeSignedToken<SessionPayload>(raw, config.auth.sessionSecret);
 
-  if (payload === null || payload.exp < nowSeconds()) {
+  if (!isSessionPayload(payload) || payload.exp < nowSeconds()) {
     return null;
   }
 
@@ -142,6 +142,19 @@ async function readSession(req: Request): Promise<Viewer | null> {
     slackUserId: payload.slackUserId,
     displayName: linked?.displayName ?? payload.displayName,
   };
+}
+
+// Other signed tokens (OAuth state, MCP authorization requests) share the secret,
+// so a session must be told apart by its shape, never trusted on the signature alone.
+function isSessionPayload(payload: unknown): payload is SessionPayload {
+  if (typeof payload !== "object" || payload === null) return false;
+  const candidate = payload as Record<string, unknown>;
+  return (
+    typeof candidate.slackUserId === "string" &&
+    typeof candidate.displayName === "string" &&
+    typeof candidate.exp === "number" &&
+    (candidate.userId === null || typeof candidate.userId === "string")
+  );
 }
 
 export function readCookie(req: Request, name: string): string | null {

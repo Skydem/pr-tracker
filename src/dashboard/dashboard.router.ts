@@ -12,6 +12,7 @@ import {
   describeLinkFailure,
   markAllPendingReviewed,
   markLinkReviewed,
+  requestWholeReReview,
   requestCommitReview,
 } from "../services/commit-review.flow.js";
 import { clampLimit } from "../utils/activity.js";
@@ -104,20 +105,15 @@ export function createDashboardRouter(): Router {
       ? body.reviewerIds.filter((id): id is string => typeof id === "string")
       : [];
 
-    const result = await prService.requestReReview(req.params.prId!, viewer.userId, reviewerIds);
+    const result = await requestWholeReReview(
+      req.params.prId!,
+      { userId: viewer.userId, displayName: viewer.displayName },
+      reviewerIds
+    );
 
     if (!result.ok) {
       res.status(reReviewErrorStatus(result.reason)).json({ error: reReviewErrorMessage(result.reason) });
       return;
-    }
-
-    const updatedPR = await prService.getPRWithReviewers(req.params.prId!).catch(() => null);
-    if (updatedPR) {
-      await notificationService.notifyReviewersOnReReviewRequested(
-        updatedPR,
-        result.requestedIds,
-        viewer.displayName
-      );
     }
 
     res.json({ ok: true, requested: result.requestedIds.length });

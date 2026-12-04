@@ -26,6 +26,8 @@ model User {
   aiReviewRequests AiReview[]
   commitReviewMarks     CommitReviewMark[] @relation("MarkReviewer")
   commitReviewRequests  CommitReviewMark[] @relation("MarkRequester")
+  oauthCodes            OAuthCode[]
+  oauthTokens           OAuthToken[]
 }
 
 model PullRequest {
@@ -133,6 +135,55 @@ model AiReview {
   finishedAt    DateTime?
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
+}
+
+// OAuth 2.1 authorization server for the remote MCP endpoint (/mcp).
+// Clients register themselves (RFC 7591); codes and tokens are stored as sha256 hashes.
+model OAuthClient {
+  clientId     String   @id
+  clientName   String?
+  redirectUris String[]
+  info         Json
+  createdAt    DateTime @default(now())
+
+  codes  OAuthCode[]
+  tokens OAuthToken[]
+}
+
+model OAuthCode {
+  codeHash      String      @id
+  clientId      String
+  client        OAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  redirectUri   String
+  codeChallenge String
+  scopes        String[]
+  resource      String?
+  expiresAt     DateTime
+  usedAt        DateTime?
+  createdAt     DateTime    @default(now())
+}
+
+model OAuthToken {
+  id               String      @id @default(uuid())
+  accessHash       String      @unique
+  refreshHash      String      @unique
+  clientId         String
+  client           OAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  userId           String
+  user             User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scopes           String[]
+  resource         String?
+  accessExpiresAt  DateTime
+  refreshExpiresAt DateTime
+  // Set when the refresh token was exchanged; it stays usable for a short grace window.
+  rotatedAt        DateTime?
+  revokedAt        DateTime?
+  lastUsedAt       DateTime?
+  createdAt        DateTime    @default(now())
+
+  @@index([userId])
 }
 
 enum AiReviewStatus {

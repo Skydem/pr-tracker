@@ -112,3 +112,40 @@ describe("UserService.findBySlackIdentity", () => {
     expect(prisma.user.findFirst).not.toHaveBeenCalled();
   });
 });
+
+describe("attachViewer", () => {
+  async function viewerFor(cookieValue: string) {
+    const { attachViewer } = await import("../src/auth/session.js");
+    const req = { headers: { cookie: `pr_tracker_session=${encodeURIComponent(cookieValue)}` } } as any;
+    await attachViewer(req, {} as any, () => {});
+    return req.viewer;
+  }
+
+  it("reads a real session", async () => {
+    const { config } = await import("../src/config/env.js");
+    vi.spyOn(config.auth, "sessionSecret", "get").mockReturnValue(SECRET);
+    vi.spyOn(config.slack, "clientId", "get").mockReturnValue("client");
+    vi.spyOn(config.slack, "clientSecret", "get").mockReturnValue("secret");
+
+    const session = encodeSignedToken(
+      { userId: "user-1", slackUserId: "U1", displayName: "Tomasz", exp: Math.floor(Date.now() / 1000) + 60 },
+      SECRET
+    );
+
+    expect(await viewerFor(session)).toEqual({ userId: "user-1", slackUserId: "U1", displayName: "Tomasz" });
+  });
+
+  it("ignores other tokens signed with the same secret", async () => {
+    const { config } = await import("../src/config/env.js");
+    vi.spyOn(config.auth, "sessionSecret", "get").mockReturnValue(SECRET);
+    vi.spyOn(config.slack, "clientId", "get").mockReturnValue("client");
+    vi.spyOn(config.slack, "clientSecret", "get").mockReturnValue("secret");
+
+    const oauthState = encodeSignedToken(
+      { nonce: "n", returnTo: "/dashboard", exp: Math.floor(Date.now() / 1000) + 60 },
+      SECRET
+    );
+
+    expect(await viewerFor(oauthState)).toBeNull();
+  });
+});

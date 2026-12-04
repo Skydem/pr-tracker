@@ -60,6 +60,21 @@ vi.mock("../src/db/client.js", () => ({
       update: vi.fn(),
       updateMany: vi.fn(),
     },
+    oAuthClient: {
+      findUnique: vi.fn(),
+      create: vi.fn(),
+    },
+    oAuthCode: {
+      findUnique: vi.fn(),
+      create: vi.fn(),
+      updateMany: vi.fn(),
+    },
+    oAuthToken: {
+      findUnique: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
+    },
     $connect: vi.fn(),
     $disconnect: vi.fn(),
   },

@@ -3,7 +3,7 @@ import {
   type MarkFromLinkResult,
   type RequestCommitReviewResult,
 } from "./commit.service.js";
-import { prService } from "./pr.service.js";
+import { prService, type RequestReReviewResult } from "./pr.service.js";
 import { notificationService } from "./notification.service.js";
 
 export interface ActingReviewer {
@@ -44,6 +44,23 @@ export async function markAllPendingReviewed(
 
   if (pr) await notificationService.notifyAuthorOnReReviewed(pr, reviewer.displayName);
   return { ok: true, reviewedCommits: 0, remaining: 0 };
+}
+
+export async function requestWholeReReview(
+  pullRequestId: string,
+  requester: ActingReviewer,
+  reviewerIds: string[]
+): Promise<RequestReReviewResult> {
+  const result = await prService.requestReReview(pullRequestId, requester.userId, reviewerIds);
+
+  if (!result.ok) return result;
+
+  const pr = await prService.getPRWithReviewers(pullRequestId).catch(() => null);
+  if (pr) {
+    await notificationService.notifyReviewersOnReReviewRequested(pr, result.requestedIds, requester.displayName);
+  }
+
+  return result;
 }
 
 export async function requestCommitReview(

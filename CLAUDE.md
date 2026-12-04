@@ -92,11 +92,33 @@ Staleness is measured from when the PR's headline state actually began, not from
 - `src/auth/auth.router.ts` - `GET /auth/slack` (redirect to Slack), `GET /auth/slack/callback` (code exchange), `POST /auth/logout`, `GET /auth/me`.
 - `src/auth/slack-oidc.ts` - authorize URL, `openid.connect.token` exchange, `id_token` claim checks (issuer, audience, expiry, nonce).
 - `src/auth/session.ts` - signed session cookie, OAuth state cookie, `attachViewer` middleware, `requireViewer` guard for authenticated endpoints.
-- `src/auth/signed-token.ts` - HMAC-SHA256 signing shared by the session and OAuth state.
+- `src/auth/signed-token.ts` - HMAC-SHA256 signing shared by the session, the OAuth state and the MCP authorize request.
 
 The session is a signed (not encrypted) cookie holding `userId`, `slackUserId` and expiry — no server-side session store. The `id_token` signature is not verified because it arrives over TLS from a direct server-to-server code exchange. CSRF on the callback is covered by a one-shot `nonce` held in both the state token and its own cookie; `SameSite=Lax` covers the action endpoints.
 
 A Slack account maps to a `User` by `slackUserId`, falling back to a case-insensitive `bitbucketEmail` (the user's email, column name kept from Bitbucket) match on a user that has no Slack link yet. No match means signed in but unlinked: the board says so and `requireViewer` returns 403.
+
+### MCP Server (Claude connector)
+
+A remote MCP server lets people ask Claude about their reviews without installing anything: `claude mcp add --transport http pr-tracker https://pr.torbust.work/mcp` (then `/mcp` → Authenticate), or a claude.ai custom connector with the same URL. It is mounted only when `PUBLIC_URL`, `SESSION_SECRET` and the Slack sign-in client are configured (`mountMcp` in `src/mcp/index.ts`).
+
+- **Auth**: pr-tracker is its own OAuth 2.1 authorization server, built on `@modelcontextprotocol/sdk`'s `mcpAuthRouter`. It serves `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource/mcp`, `/authorize`, `/token`, `/register` (open dynamic client registration) and `/revoke`, and requires PKCE S256.
+  - `/authorize` redirects to `/mcp-auth/consent` (`src/mcp/consent.router.ts`). That page uses the normal Slack sign-in, then shows an Allow/Cancel page (no framing, the redirect host shown prominently).
+  - Unlinked Slack accounts are refused.
+- **Storage** (`src/mcp/oauth-provider.ts`):
+  - `OAuthClient`, `OAuthCode` (10 min, single use) and `OAuthToken` (access 1 h, refresh 90 days). Codes and tokens are stored only as sha256 hashes.
+  - A refresh rotates the token, and the previous refresh token stays valid for 60 s for parallel refreshes.
+  - `resource` (RFC 8707) is checked only when the client sent it.
+  - The rows cascade-delete with their `User`, so `/pr admin merge` keeps working; the merged person reconnects.
+  - The pending authorize request is a signed token (`SESSION_SECRET`, `typ: "mcp-authorization"`). Because several token types share that secret, `readSession` accepts a cookie only if it has the session payload's shape.
+- **Endpoint**: `POST /mcp` is Streamable HTTP, stateless (a new `McpServer` per request), behind `requireBearerAuth`. The acting user is always `authInfo.extra.userId`, never a tool argument.
+- **Tools** (`src/mcp/server.ts`, logic in `src/mcp/tools.ts`):
+  - `my_reviews`: person board `toReview`, with the re-review commits and diff link.
+  - `my_pull_requests`
+  - `pull_request_status {number, repo?}`: OPEN GitHub PRs only; lists commits oldest first.
+  - `mark_reviewed {number, repo?, link?}`: `markAllPendingReviewed` / `markLinkReviewed`.
+  - `request_re_review {number, repo?, from_commit?, reviewers?}`: the author only. It calls `requestWholeReReview`, or syncs commits and then `requestCommitReview` from the commit matching the hash prefix. Reviewer names must be reviewers of that PR.
+- **Rate limiting**: the SDK's rate limits key on `CF-Connecting-IP`.
 
 ### AI Code Review
 

@@ -7,6 +7,7 @@ import { createDashboardRouter } from "./dashboard/dashboard.router.js";
 import { createActivityApiRouter } from "./api/activity.router.js";
 import { createAuthRouter } from "./auth/auth.router.js";
 import { attachViewer } from "./auth/session.js";
+import { mountMcp } from "./mcp/index.js";
 import { registerAllCommands } from "./commands/index.js";
 import { userService } from "./services/user.service.js";
 import { slackService } from "./services/slack.service.js";
@@ -45,6 +46,7 @@ async function main() {
   );
   httpServer.use("/webhooks/github", createGitHubWebhookRouter());
   httpServer.use(attachViewer);
+  mountMcp(httpServer);
   httpServer.use("/auth", createAuthRouter());
   httpServer.use("/dashboard", createDashboardRouter());
   httpServer.use("/api", createActivityApiRouter());
