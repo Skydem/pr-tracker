@@ -37,6 +37,7 @@ describe("PRService", () => {
     headSha: "aaaa1111",
     url: "https://github.com/workspace/test-repo/pull/123",
     author: { id: 1, login: "testauthor" },
+    assignees: [],
     reviewers: [{ id: 2, login: "reviewer1" }],
   };
 
@@ -319,6 +320,57 @@ describe("PRService", () => {
         where: { pullRequestId: "pr-1", userId: "user-2" },
         data: { status: "APPROVED" },
       });
+    });
+
+    it("never adds the tracker's author as a reviewer, even when GitHub requests them", async () => {
+      vi.mocked(userService.findOrCreateGithubUser).mockResolvedValue(mockUser as never);
+      vi.mocked(prisma.pRReviewer.findMany).mockResolvedValue([]);
+
+      await prService.createOrUpdatePR({ ...mockPR, reviewers: [{ id: 1, login: "testauthor" }] });
+
+      expect(prisma.pRReviewer.createMany).not.toHaveBeenCalled();
+    });
+
+    it("makes a newly assigned person the author and drops them from the reviewers", async () => {
+      const marek = { ...mockUser, id: "user-marek" };
+      vi.mocked(userService.findOrCreateGithubUser).mockImplementation(
+        async (user) => (user.login === "marek" ? marek : mockUser) as never
+      );
+      vi.mocked(prisma.pRReviewer.findMany).mockResolvedValue([]);
+
+      await prService.createOrUpdatePR({ ...mockPR, assignees: [{ id: 9, login: "marek" }] });
+
+      expect(prisma.pullRequest.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ authorId: "user-marek" }) })
+      );
+      expect(prisma.pRReviewer.deleteMany).toHaveBeenCalledWith({ where: { pullRequestId: "pr-1", userId: "user-marek" } });
+    });
+
+    it("keeps the author while they are still among the assignees", async () => {
+      vi.mocked(userService.findOrCreateGithubUser).mockImplementation(
+        async (user) => (user.login === "marek" ? { ...mockUser, id: "user-marek" } : mockUser) as never
+      );
+      vi.mocked(prisma.pRReviewer.findMany).mockResolvedValue([]);
+
+      await prService.createOrUpdatePR({
+        ...mockPR,
+        assignees: [{ id: 9, login: "marek" }, { id: 1, login: "testauthor" }],
+      });
+
+      expect(prisma.pullRequest.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ authorId: "user-1" }) })
+      );
+    });
+
+    it("leaves the author alone when nobody is assigned", async () => {
+      vi.mocked(userService.findOrCreateGithubUser).mockResolvedValue({ ...mockUser, id: "user-opener" } as never);
+      vi.mocked(prisma.pRReviewer.findMany).mockResolvedValue([]);
+
+      await prService.createOrUpdatePR({ ...mockPR, reviewers: [] });
+
+      expect(prisma.pullRequest.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ authorId: "user-1" }) })
+      );
     });
 
     it("removes a reviewer whose request was withdrawn", async () => {

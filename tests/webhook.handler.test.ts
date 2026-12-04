@@ -187,6 +187,16 @@ describe("GitHub webhook handler", () => {
       expect(notificationService.notifyReviewersOnPRUpdated).toHaveBeenCalled();
     });
 
+    it("assigned / unassigned: refreshes the PR so the assignee becomes its author", async () => {
+      await handleGitHubEvent("pull_request", pullRequestEvent("assigned", createPullRequest({ assignees: [testUsers.reviewer2] })));
+
+      expect(prService.createOrUpdatePR).toHaveBeenCalledWith(expect.objectContaining({ author: testUsers.reviewer2 }));
+      expect(notificationService.notifyReviewersOnPRUpdated).not.toHaveBeenCalled();
+
+      await handleGitHubEvent("pull_request", pullRequestEvent("unassigned"));
+      expect(prService.createOrUpdatePR).toHaveBeenCalledTimes(2);
+    });
+
     it("edited: updates the PR without telling reviewers to re-review", async () => {
       await handleGitHubEvent("pull_request", pullRequestEvent("edited"));
 
@@ -320,6 +330,23 @@ describe("GitHub webhook handler", () => {
       });
       expect(notificationService.notifyAuthorOnChangesRequested).toHaveBeenCalledWith(storedPR, "Mike Tech Lead");
       expect(commentDebouncer.bufferComment).not.toHaveBeenCalled();
+    });
+
+    it("records a verdict from whoever opened the PR on GitHub when the tracker's author is someone else", async () => {
+      vi.mocked(prService.createOrUpdatePR).mockResolvedValue({ ...storedPR, authorId: "u-mike" } as never);
+
+      await handleGitHubEvent("pull_request_review", reviewEvent("approved", testUsers.author));
+
+      expect(prService.updateReviewerStatus).toHaveBeenCalledWith("pr-42", testUsers.author.id, "APPROVED");
+    });
+
+    it("ignores a verdict from the tracker's author", async () => {
+      vi.mocked(prService.createOrUpdatePR).mockResolvedValue({ ...storedPR, authorId: "u-sarah" } as never);
+
+      await handleGitHubEvent("pull_request_review", reviewEvent("approved", testUsers.reviewer1));
+
+      expect(prService.updateReviewerStatus).not.toHaveBeenCalled();
+      expect(prService.logEvent).not.toHaveBeenCalled();
     });
 
     it("commented with a body: counts as a comment, not a verdict", async () => {

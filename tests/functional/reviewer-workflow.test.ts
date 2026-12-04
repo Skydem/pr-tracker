@@ -282,12 +282,24 @@ describe("Reviewer Workflow - Sync Reviewers", () => {
       expect(prisma.pRReviewer.createMany).not.toHaveBeenCalled();
     });
 
-    it("should ignore bots and the author in requested reviewers", () => {
+    it("should ignore bots in requested reviewers (the author is left out against the tracker's author)", () => {
       const incoming = toIncomingPullRequest(
-        createPullRequest({ requested_reviewers: [testUsers.bot, testUsers.author, testUsers.reviewer3] })
+        createPullRequest({ requested_reviewers: [testUsers.bot, testUsers.reviewer3] })
       );
 
       expect(incoming.reviewers.map((user) => user.login)).toEqual([testUsers.reviewer3.login]);
+    });
+
+    it("treats the first human assignee as the author, falling back to whoever opened the PR", () => {
+      const opened = toIncomingPullRequest(createPullRequest());
+      expect(opened.author.login).toBe(testUsers.author.login);
+      expect(opened.assignees).toEqual([]);
+
+      const assigned = toIncomingPullRequest(
+        createPullRequest({ assignees: [testUsers.bot, testUsers.reviewer2, testUsers.reviewer3] })
+      );
+      expect(assigned.author).toEqual(testUsers.reviewer2);
+      expect(assigned.assignees).toEqual([testUsers.reviewer2, testUsers.reviewer3]);
     });
 
     it("should rebuild reviewers and verdicts from the reviews API on import", () => {

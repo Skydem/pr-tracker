@@ -19,6 +19,7 @@ export interface GitHubPullRequest {
   merged_at?: string | null;
   html_url: string;
   user: GitHubUser;
+  assignees?: GitHubUser[];
   requested_reviewers?: GitHubUser[];
   head: { ref: string; sha: string };
   base: { ref: string; repo: GitHubRepository };
@@ -105,7 +106,10 @@ export interface IncomingPullRequest {
   destBranch: string;
   headSha: string;
   url: string;
+  /** The first assignee, or whoever opened the PR when nobody is assigned. */
   author: GitHubUser;
+  /** Human assignees; the tracker treats them as the PR's author. */
+  assignees: GitHubUser[];
   reviewers: GitHubUser[];
   reviewerVerdicts?: { user: GitHubUser; status: ReviewerVerdict }[];
 }

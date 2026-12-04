@@ -48,10 +48,14 @@ export class PRService {
     let pr: PullRequest;
 
     if (existingPR) {
+      const authorId = await this.authorFromAssignees(existingPR.authorId, incoming.assignees);
       pr = await prisma.pullRequest.update({
         where: { id: existingPR.id },
-        data: { ...fields, sourceCommitHash: incoming.headSha || existingPR.sourceCommitHash },
+        data: { ...fields, authorId, sourceCommitHash: incoming.headSha || existingPR.sourceCommitHash },
       });
+      if (authorId !== existingPR.authorId) {
+        await prisma.pRReviewer.deleteMany({ where: { pullRequestId: pr.id, userId: authorId } });
+      }
 
       if (
         incoming.headSha &&
@@ -85,13 +89,27 @@ export class PRService {
     return this.getPRWithReviewers(pr.id);
   }
 
+  /**
+   * Assignees are the PR's author (the Bitbucket migration opened every PR from
+   * one account). The current author stays while still assigned; with nobody
+   * assigned the author is left as it is.
+   */
+  private async authorFromAssignees(currentAuthorId: string, assignees: GitHubUser[]): Promise<string> {
+    if (assignees.length === 0) return currentAuthorId;
+    const users = await Promise.all(assignees.map((assignee) => userService.findOrCreateGithubUser(assignee)));
+    return users.some((user) => user.id === currentAuthorId) ? currentAuthorId : users[0]!.id;
+  }
+
   async addReviewers(pullRequestId: string, reviewers: GitHubUser[]): Promise<string[]> {
     if (reviewers.length === 0) return [];
 
+    const pr = await prisma.pullRequest.findUnique({ where: { id: pullRequestId }, select: { authorId: true } });
     const existing = await prisma.pRReviewer.findMany({ where: { pullRequestId } });
     const existingUserIds = new Set(existing.map((reviewer) => reviewer.userId));
     const users = await Promise.all(reviewers.map((reviewer) => userService.findOrCreateGithubUser(reviewer)));
-    const added = [...new Set(users.map((user) => user.id))].filter((id) => !existingUserIds.has(id));
+    const added = [...new Set(users.map((user) => user.id))].filter(
+      (id) => !existingUserIds.has(id) && id !== pr?.authorId
+    );
 
     if (added.length > 0) {
       await prisma.pRReviewer.createMany({

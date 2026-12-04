@@ -12,10 +12,13 @@ export function isBot(user: GitHubUser | null | undefined): boolean {
 }
 
 export function toIncomingPullRequest(pr: GitHubPullRequest, reviews?: GitHubReview[]): IncomingPullRequest {
-  const requested = (pr.requested_reviewers ?? []).filter((user) => !isBot(user) && user.id !== pr.user.id);
-  const reviewerVerdicts = reviews ? verdictsFromReviews(reviews, pr.user.id) : undefined;
+  // The PR's author is left out later, against the author stored in the tracker:
+  // after the Bitbucket migration the GitHub opener is not always the real author.
+  const requested = (pr.requested_reviewers ?? []).filter((user) => !isBot(user));
+  const reviewerVerdicts = reviews ? verdictsFromReviews(reviews) : undefined;
   const reviewers = uniqueUsers([...requested, ...(reviewerVerdicts ?? []).map((verdict) => verdict.user)]);
   const requestedIds = new Set(requested.map((user) => user.id));
+  const assignees = (pr.assignees ?? []).filter((user) => !isBot(user));
 
   return {
     number: pr.number,
@@ -28,7 +31,8 @@ export function toIncomingPullRequest(pr: GitHubPullRequest, reviews?: GitHubRev
     destBranch: pr.base.ref,
     headSha: pr.head.sha,
     url: pr.html_url,
-    author: pr.user,
+    author: assignees[0] ?? pr.user,
+    assignees,
     reviewers,
     reviewerVerdicts: reviewerVerdicts?.map((verdict) =>
       requestedIds.has(verdict.user.id) ? { user: verdict.user, status: "PENDING" as const } : verdict
@@ -49,10 +53,7 @@ export function verdictFromReviewState(state: string): ReviewerVerdict | null {
   }
 }
 
-function verdictsFromReviews(
-  reviews: GitHubReview[],
-  authorId: number
-): { user: GitHubUser; status: ReviewerVerdict }[] {
+function verdictsFromReviews(reviews: GitHubReview[]): { user: GitHubUser; status: ReviewerVerdict }[] {
   const latest = new Map<number, { user: GitHubUser; status: ReviewerVerdict }>();
 
   const chronological = [...reviews].sort((a, b) =>
@@ -60,7 +61,7 @@ function verdictsFromReviews(
   );
 
   for (const review of chronological) {
-    if (!review.user || isBot(review.user) || review.user.id === authorId) continue;
+    if (!review.user || isBot(review.user)) continue;
     const status = verdictFromReviewState(review.state);
     if (status === null) continue;
     latest.set(review.user.id, { user: review.user, status });

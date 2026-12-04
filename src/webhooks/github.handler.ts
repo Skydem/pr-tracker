@@ -104,6 +104,8 @@ async function handlePullRequestEvent(event: GitHubPullRequestEvent): Promise<vo
       await handlePRUpdated(event, { pushed: true });
       break;
     case "edited":
+    case "assigned":
+    case "unassigned":
     case "reopened":
     case "ready_for_review":
     case "converted_to_draft":
@@ -156,10 +158,15 @@ async function handlePRUpdated(event: GitHubPullRequestEvent, options: { pushed:
 
 async function handleReviewRequested(event: GitHubPullRequestEvent): Promise<void> {
   const requested = event.requested_reviewer;
-  if (!requested || isBot(requested) || requested.id === event.pull_request.user.id) return;
+  if (!requested || isBot(requested)) return;
 
   const existingPR = await findPR(event.repository, event.pull_request.number);
   const reviewer = await userService.findOrCreateGithubUser(requested);
+  const authorId =
+    existingPR?.authorId ?? (await userService.findOrCreateGithubUser(toIncomingPullRequest(event.pull_request).author)).id;
+  if (reviewer.id === authorId) {
+    return;
+  }
   const wasReviewer = existingPR?.reviewers.some((entry) => entry.userId === reviewer.id) ?? false;
   const hasVerdict = existingPR ? await hasReviewedBefore(existingPR, reviewer.id) : false;
 
@@ -222,10 +229,9 @@ async function handleReviewEvent(event: GitHubPullRequestReviewEvent): Promise<v
   if (event.action !== "submitted") return;
 
   const verdict = verdictFromReviewState(event.review.state);
-  const isAuthor = reviewerUser.id === event.pull_request.user.id;
 
   if (verdict === "APPROVED" || verdict === "CHANGES_REQUESTED") {
-    if (isAuthor || isBot(reviewerUser)) return;
+    if (isBot(reviewerUser)) return;
     await handleVerdict(event, reviewerUser, verdict);
     return;
   }
@@ -244,6 +250,7 @@ async function handleVerdict(
 ): Promise<void> {
   const pr = await prService.createOrUpdatePR(toIncomingPullRequest(event.pull_request));
   const reviewer = await userService.findOrCreateGithubUser(reviewerUser);
+  if (reviewer.id === pr.authorId) return;
 
   await prService.addReviewers(pr.id, [reviewerUser]);
   await prService.updateReviewerStatus(pr.id, reviewerUser.id, verdict);
