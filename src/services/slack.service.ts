@@ -23,6 +23,24 @@ export class SlackService {
     this.app = app;
   }
 
+  private teamId: string | null = null;
+
+  // The workspace the bot belongs to: SLACK_TEAM_ID, or else read once from the bot token.
+  async workspaceTeamId(configured: string): Promise<string | null> {
+    if (configured) return configured;
+    if (this.teamId !== null) return this.teamId;
+    if (!this.app) return null;
+
+    try {
+      const identity = await this.app.client.auth.test();
+      this.teamId = typeof identity.team_id === "string" && identity.team_id !== "" ? identity.team_id : null;
+    } catch (error) {
+      console.error("[SlackService] Could not read the bot's workspace:", error);
+    }
+
+    return this.teamId;
+  }
+
   async sendDM(slackUserId: string, blocks: KnownBlock[], text: string): Promise<void> {
     if (!this.app) {
       console.error("[SlackService] Slack app not initialized");

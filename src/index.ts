@@ -6,7 +6,8 @@ import { createGitHubWebhookRouter, type RequestWithRawBody } from "./webhooks/g
 import { createDashboardRouter } from "./dashboard/dashboard.router.js";
 import { createActivityApiRouter } from "./api/activity.router.js";
 import { createAuthRouter } from "./auth/auth.router.js";
-import { attachViewer } from "./auth/session.js";
+import { attachViewer, requireAccess } from "./auth/session.js";
+import { registerGrantAccessAction } from "./auth/access-alerts.js";
 import { mountMcp } from "./mcp/index.js";
 import { registerAllCommands } from "./commands/index.js";
 import { userService } from "./services/user.service.js";
@@ -28,6 +29,7 @@ async function main() {
   slackService.setApp(app);
 
   registerAllCommands(app);
+  registerGrantAccessAction(app);
 
   app.action(/^(view_pr|review_pr|view_my_pr)/, async ({ ack }) => {
     await ack();
@@ -52,8 +54,8 @@ async function main() {
     console.error("MCP server: failed to start, continuing without it:", error);
   }
   httpServer.use("/auth", createAuthRouter());
-  httpServer.use("/dashboard", createDashboardRouter());
-  httpServer.use("/api", createActivityApiRouter());
+  httpServer.use("/dashboard", requireAccess, createDashboardRouter());
+  httpServer.use("/api", requireAccess, createActivityApiRouter());
   httpServer.get("/", (_req, res) => {
     res.redirect("/dashboard");
   });

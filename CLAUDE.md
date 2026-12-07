@@ -87,7 +87,13 @@ Staleness is measured from when the PR's headline state actually began, not from
 
 ### Dashboard Sign-In
 
-"Sign in with Slack" (OpenID Connect) confirms which developer is looking at the board, so future action buttons can be authorized. Auth is optional: with `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` and `SESSION_SECRET` unset the button disappears and the board stays anonymous.
+The dashboard and `/api` sit behind an auth wall (`requireAccess` in `src/auth/session.ts`). The sign-in is "Sign in with Slack" (OpenID Connect).
+- **Who gets in**: only Slack accounts that map to a tracker `User`. Signed-out browsers are redirected to Slack and back; API calls get 401. A known Slack account with no `User` gets a 403 "no access yet" page.
+- **Not configured**: with `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` or `SESSION_SECRET` unset, the wall fails closed (503).
+- **Public routes**: `/webhooks/github` (HMAC), `/health`, `/auth/*`, the OAuth/MCP endpoints (`/mcp` has its own bearer auth) and `/mcp-auth`.
+- **Workspace check**: sign-in is limited to our workspace, taken from `SLACK_TEAM_ID` or else read once from the bot token (`slackService.workspaceTeamId`). If it is unknown, sign-in fails closed.
+- **Admin alerts** (`src/auth/access-alerts.ts`): every failed sign-in DMs each `SLACK_ADMIN_USER_ID` admin with the IP (`CF-Connecting-IP`) and user agent, deduplicated per person or IP for 15 minutes. The failures covered are: cancelled on Slack, missing/expired/forged state, another workspace, a Slack error, and an unknown Slack account.
+- **Granting access**: for an unknown account (e.g. management who do not code), the DM has a **Grant access** button (admins only). It calls `userService.grantAccess`, which reuses a user matched by Slack id, email or an exact unlinked display name, and otherwise creates a plain `User`. The person then gets a DM. `/pr admin allow @user` does the same ahead of time.
 
 - `src/auth/auth.router.ts` - `GET /auth/slack` (redirect to Slack), `GET /auth/slack/callback` (code exchange), `POST /auth/logout`, `GET /auth/me`.
 - `src/auth/slack-oidc.ts` - authorize URL, `openid.connect.token` exchange, `id_token` claim checks (issuer, audience, expiry, nonce).

@@ -2,6 +2,7 @@ import type { Request, Response, Router } from "express";
 import { Router as createRouter } from "express";
 import { config } from "../config/env.js";
 import { userService } from "../services/user.service.js";
+import { slackService } from "../services/slack.service.js";
 import { renderMessage } from "../dashboard/dashboard.view.js";
 import { buildAuthorizeUrl, exchangeCodeForIdentity } from "./slack-oidc.js";
 import {
@@ -15,6 +16,7 @@ import {
   startSession,
 } from "./session.js";
 import { sanitizeReturnTo } from "./viewer.js";
+import { notifyAdminsOfSignInProblem, type RequestOrigin, type SignInProblem } from "./access-alerts.js";
 
 const CALLBACK_PATH = "/auth/slack/callback";
 
@@ -65,6 +67,7 @@ export function createAuthRouter(): Router {
     const code = typeof req.query.code === "string" ? req.query.code : null;
 
     if (typeof req.query.error === "string") {
+      alertAdmins(req, { kind: "CANCELLED", detail: req.query.error.slice(0, 100) });
       res
         .status(400)
         .type("html")
@@ -75,6 +78,7 @@ export function createAuthRouter(): Router {
     }
 
     if (state === null || code === null) {
+      alertAdmins(req, { kind: "EXPIRED" });
       res
         .status(400)
         .type("html")
@@ -91,7 +95,26 @@ export function createAuthRouter(): Router {
     try {
       const identity = await exchangeCodeForIdentity(code, state.nonce, callbackUrl(req));
 
-      if (config.slack.teamId && identity.teamId !== config.slack.teamId) {
+      const teamId = await slackService.workspaceTeamId(config.slack.teamId);
+
+      if (teamId === null) {
+        console.error("[Auth] Refusing sign-in: the Slack workspace is unknown (set SLACK_TEAM_ID)");
+        alertAdmins(req, { kind: "SLACK_ERROR", detail: "PR Tracker could not tell which Slack workspace is ours" });
+        res
+          .status(503)
+          .type("html")
+          .send(renderMessage("Sign-in unavailable", "Sign-in is temporarily unavailable. Try again in a minute.", null));
+        return;
+      }
+
+      if (identity.teamId !== teamId) {
+        alertAdmins(req, {
+          kind: "WRONG_WORKSPACE",
+          slackUserId: identity.slackUserId,
+          displayName: identity.displayName,
+          email: identity.email,
+          teamId: identity.teamId,
+        });
         res
           .status(403)
           .type("html")
@@ -110,6 +133,15 @@ export function createAuthRouter(): Router {
         identity.email
       );
 
+      if (user === null) {
+        alertAdmins(req, {
+          kind: "UNLINKED",
+          slackUserId: identity.slackUserId,
+          displayName: identity.displayName,
+          email: identity.email,
+        });
+      }
+
       startSession(res, {
         userId: user?.id ?? null,
         slackUserId: identity.slackUserId,
@@ -119,6 +151,10 @@ export function createAuthRouter(): Router {
       res.redirect(landingPath(state.returnTo, user?.id ?? null));
     } catch (error) {
       console.error("[Auth] Slack sign-in failed:", error);
+      alertAdmins(req, {
+        kind: "SLACK_ERROR",
+        detail: (error instanceof Error ? error.message : String(error)).slice(0, 200),
+      });
       res
         .status(502)
         .type("html")
@@ -138,6 +174,19 @@ export function createAuthRouter(): Router {
   });
 
   return router;
+}
+
+function requestOrigin(req: Request): RequestOrigin {
+  return {
+    ip: req.get("cf-connecting-ip") ?? req.ip ?? "unknown",
+    userAgent: req.get("user-agent") ?? "",
+  };
+}
+
+function alertAdmins(req: Request, problem: SignInProblem): void {
+  void notifyAdminsOfSignInProblem(problem, requestOrigin(req)).catch((error: unknown) =>
+    console.error("[Auth] Failed to alert admins about a sign-in problem:", error)
+  );
 }
 
 function landingPath(returnTo: string, userId: string | null): string {

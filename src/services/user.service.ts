@@ -185,6 +185,39 @@ export class UserService {
     });
   }
 
+  // Lets someone who does not code (and so has no GitHub-backed user) into the dashboard.
+  // Reuses an existing user with that Slack id or email; otherwise creates a plain user.
+  async grantAccess(
+    slackUserId: string,
+    displayName: string,
+    email: string | null
+  ): Promise<{ user: User; created: boolean }> {
+    const existing = await this.findBySlackIdentity(slackUserId, email);
+    if (existing) return { user: existing, created: false };
+
+    const sameName = await prisma.user.findMany({
+      where: { slackUserId: null, displayName: { equals: displayName, mode: "insensitive" } },
+    });
+    if (sameName.length === 1) {
+      const linked = await prisma.user.update({ where: { id: sameName[0]!.id }, data: { slackUserId } });
+      return { user: linked, created: false };
+    }
+
+    const emailFree = email !== null && !(await this.isEmailTaken(email));
+
+    try {
+      const user = await prisma.user.create({
+        data: { slackUserId, displayName, bitbucketEmail: emailFree ? email : null },
+      });
+      return { user, created: true };
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      const raced = await prisma.user.findUnique({ where: { slackUserId } });
+      if (!raced) throw error;
+      return { user: raced, created: false };
+    }
+  }
+
   async getUserBySlackId(slackUserId: string): Promise<User | null> {
     return prisma.user.findUnique({
       where: { slackUserId },
@@ -258,6 +291,12 @@ export class UserService {
 
     const matches = members.filter((member) => names(member).includes(wanted));
     return matches.length === 1 ? matches[0]!.id : null;
+  }
+
+  async slackDisplayName(slackUserId: string): Promise<string | null> {
+    const member = (await this.getSlackUsers()).find((candidate) => candidate.id === slackUserId);
+    if (!member) return null;
+    return member.profile?.real_name || member.real_name || member.profile?.display_name || member.name || null;
   }
 
   private async getSlackUsers(): Promise<SlackMember[]> {

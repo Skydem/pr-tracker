@@ -34,6 +34,9 @@ export function registerAdminCommand(app: App): void {
       case "link":
         await handleForceLink(restOfArgs, respond);
         break;
+      case "allow":
+        await handleAllow(restOfArgs, respond);
+        break;
       case "link-github":
         await handleLinkGithub(restOfArgs, respond);
         break;
@@ -111,6 +114,34 @@ async function handleUsers(respond: RespondFn): Promise<void> {
 
 async function resolveSlackUserId(arg: string): Promise<string | null> {
   return escapedMentionId(arg) ?? (await userService.findSlackUserIdByHandle(arg));
+}
+
+async function handleAllow(argsStr: string, respond: RespondFn): Promise<void> {
+  const [target] = parseQuotedArgs(argsStr);
+
+  if (!target) {
+    await respond({
+      response_type: "ephemeral",
+      text: "Usage: `/pr admin allow @slack-user`\nLets someone who does not code (no GitHub account in the tracker) sign in to the dashboard.",
+    });
+    return;
+  }
+
+  const slackUserId = await resolveSlackUserId(target);
+  if (!slackUserId) {
+    await respond({ response_type: "ephemeral", text: `:x: No Slack user found matching: ${target}` });
+    return;
+  }
+
+  const displayName = (await userService.slackDisplayName(slackUserId)) ?? target.replace(/^@/, "");
+  const { user, created } = await userService.grantAccess(slackUserId, displayName, null);
+
+  await respond({
+    response_type: "ephemeral",
+    text: created
+      ? `:white_check_mark: <@${slackUserId}> (${user.displayName}) can now sign in to PR Tracker.`
+      : `<@${slackUserId}> already has access as ${user.displayName}.`,
+  });
 }
 
 async function handleForceLink(
@@ -419,6 +450,7 @@ async function showAdminHelp(respond: RespondFn): Promise<void> {
           "`/pr admin users` - List recent users\n" +
           "`/pr admin link \"Name\" @user` - Link user by display name\n" +
           "`/pr admin link-github <login> \"Name\"|@user` - Attach a GitHub account to an existing user\n" +
+          "`/pr admin allow @user` - Let someone who does not code sign in to the dashboard\n" +
           "`/pr admin merge \"Source\" \"Target\"` - Merge duplicate users\n" +
           "`/pr admin events` - View recent events\n" +
           "`/pr admin init` - Import open PRs from GitHub",
