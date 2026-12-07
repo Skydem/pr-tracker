@@ -340,14 +340,6 @@ function linkReviewBox(viewer: Viewer | null): string {
 </form>`;
 }
 
-function unlinkedNotice(viewer: Viewer | null): string {
-  if (viewer === null || viewer.userId !== null) {
-    return "";
-  }
-
-  return `<div class="notice">Slack says you are <strong>${escapeHtml(viewer.displayName)}</strong>, but no tracked developer is linked to that account. An admin can connect it with <span class="mono">/pr admin link</span>.</div>`;
-}
-
 function tabs(active: "board" | "activity", personId: string | null): string {
   const suffix = personId !== null ? `?person=${encodeURIComponent(personId)}` : "";
   return `<nav class="tabs">
@@ -610,6 +602,48 @@ export function renderConsent(input: ConsentPageInput): string {
   });
 }
 
+export function renderSignInRequired(returnTo: string): string {
+  const href = `/auth/slack?returnTo=${encodeURIComponent(returnTo)}`;
+
+  return layout({
+    heading: "PR Tracker",
+    subheading: "",
+    picker: "",
+    tabs: "",
+    pills: "",
+    viewer: null,
+    body: `<div class="stack" style="max-width: 560px">
+  <div>
+    <h2>Sign in to continue</h2>
+    <p>PR Tracker shows the team's pull requests and reviews, so it is only open to people from our Slack workspace.</p>
+    <p>Sign in with your Slack account; you will come straight back here.</p>
+  </div>
+  <div><a class="signin" href="${escapeHtml(href)}">${slackMark(18)}Sign in with Slack</a></div>
+  <p class="small muted">No access after signing in? The admins are told automatically and can let you in.</p>
+</div>`,
+    generatedAt: new Date(),
+  });
+}
+
+export function renderNoAccess(viewer: Viewer): string {
+  return layout({
+    heading: "PR Tracker",
+    subheading: "",
+    picker: "",
+    tabs: "",
+    pills: "",
+    viewer,
+    body: `<div class="stack" style="max-width: 560px">
+  <div>
+    <h2>No access yet</h2>
+    <p>You signed in with Slack as <strong>${escapeHtml(viewer.displayName)}</strong>, but PR Tracker does not know this account yet.</p>
+    <p>The admins have been told and can grant you access. You will get a Slack message when they do; then just reload this page.</p>
+  </div>
+</div>`,
+    generatedAt: new Date(),
+  });
+}
+
 interface LayoutInput {
   heading: string;
   badge?: string;
@@ -642,7 +676,6 @@ function layout(input: LayoutInput): string {
 </header>
 ${input.tabs}
 ${input.picker}
-${unlinkedNotice(input.viewer)}
 ${linkReviewBox(input.viewer)}
 <main>${input.body}</main>
 <footer class="foot mono muted">Updated ${escapeHtml(formatTimestamp(input.generatedAt))} · read-only</footer>

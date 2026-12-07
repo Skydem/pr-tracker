@@ -88,7 +88,7 @@ Staleness is measured from when the PR's headline state actually began, not from
 ### Dashboard Sign-In
 
 The dashboard and `/api` sit behind an auth wall (`requireAccess` in `src/auth/session.ts`). The sign-in is "Sign in with Slack" (OpenID Connect).
-- **Who gets in**: only Slack accounts that map to a tracker `User`. Signed-out browsers are redirected to Slack and back; API calls get 401. A known Slack account with no `User` gets a 403 "no access yet" page.
+- **Who gets in**: only Slack accounts that map to a tracker `User`. Signed-out browsers get a "Sign in to continue" page (401) whose Slack button returns them to the page they asked for; API calls get 401 JSON. A known Slack account with no `User` gets a 403 "no access yet" page.
 - **Not configured**: with `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` or `SESSION_SECRET` unset, the wall fails closed (503).
 - **Public routes**: `/webhooks/github` (HMAC), `/health`, `/auth/*`, the OAuth/MCP endpoints (`/mcp` has its own bearer auth) and `/mcp-auth`.
 - **Workspace check**: sign-in is limited to our workspace, taken from `SLACK_TEAM_ID` or else read once from the bot token (`slackService.workspaceTeamId`). If it is unknown, sign-in fails closed.

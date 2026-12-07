@@ -4,6 +4,7 @@ import { config } from "../config/env.js";
 import { userService } from "../services/user.service.js";
 import { decodeSignedToken, encodeSignedToken } from "./signed-token.js";
 import { sanitizeReturnTo, type Viewer } from "./viewer.js";
+import { renderNoAccess, renderSignInRequired } from "../dashboard/dashboard.view.js";
 
 declare global {
   namespace Express {
@@ -110,8 +111,8 @@ export function requireViewer(req: Request, res: Response, next: NextFunction): 
   next();
 }
 
-// The auth wall in front of the dashboard and its API. Signed-out browsers are sent to
-// Slack sign-in and back; Slack accounts PR Tracker does not know are refused (the
+// The auth wall in front of the dashboard and its API. Signed-out browsers get a page
+// explaining why, with a Slack sign-in button that returns them here; Slack accounts PR Tracker does not know are refused (the
 // sign-in callback has already told the admins, who can grant access).
 export function requireAccess(req: Request, res: Response, next: NextFunction): void {
   const wantsPage = req.method === "GET" && req.accepts(["html", "json"]) === "html";
@@ -125,8 +126,7 @@ export function requireAccess(req: Request, res: Response, next: NextFunction): 
 
   if (viewer === null) {
     if (wantsPage) {
-      const returnTo = sanitizeReturnTo(req.originalUrl);
-      res.redirect(302, `/auth/slack?returnTo=${encodeURIComponent(returnTo)}`);
+      res.status(401).type("html").send(renderSignInRequired(sanitizeReturnTo(req.originalUrl)));
     } else {
       res.status(401).json({ error: "Sign in with Slack to use PR Tracker" });
     }
@@ -135,7 +135,7 @@ export function requireAccess(req: Request, res: Response, next: NextFunction): 
 
   if (viewer.userId === null) {
     if (wantsPage) {
-      res.status(403).type("html").send(renderNoAccess(viewer.displayName));
+      res.status(403).type("html").send(renderNoAccess(viewer));
     } else {
       res.status(403).json({ error: "Your Slack account has no access to PR Tracker" });
     }
@@ -143,14 +143,6 @@ export function requireAccess(req: Request, res: Response, next: NextFunction): 
   }
 
   next();
-}
-
-function renderNoAccess(displayName: string): string {
-  const name = displayName.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>No access · PR Tracker</title>
-<style>body{font-family:system-ui,sans-serif;max-width:520px;margin:15vh auto;padding:0 16px;color:#222;background:#fafafa}@media (prefers-color-scheme:dark){body{color:#eee;background:#141414}}form{margin-top:24px}button{font:inherit;padding:6px 14px;cursor:pointer}</style></head>
-<body><h1>No access yet</h1><p>You signed in with Slack as <strong>${name}</strong>, but PR Tracker does not know this account.</p><p>The admins have been told and can grant you access. Reload this page once they have.</p>
-<form method="post" action="/auth/logout"><button type="submit">Sign out</button></form></body></html>`;
 }
 
 async function readSession(req: Request): Promise<Viewer | null> {

@@ -66,16 +66,16 @@ describe("requireAccess (auth wall)", () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  it("sends a signed-out browser to Slack sign-in and back to the same page", async () => {
+  it("shows a signed-out browser a sign-in page whose Slack button returns to the same page", async () => {
     const response = await fetch(`${base}/dashboard?person=user-1`, {
       headers: { Accept: "text/html" },
       redirect: "manual",
     });
 
-    expect(response.status).toBe(302);
-    const location = new URL(response.headers.get("location")!, base);
-    expect(location.pathname).toBe("/auth/slack");
-    expect(location.searchParams.get("returnTo")).toBe("/dashboard?person=user-1");
+    expect(response.status).toBe(401);
+    const html = await response.text();
+    expect(html).toContain("Sign in to continue");
+    expect(html).toContain(`href="/auth/slack?returnTo=${encodeURIComponent("/dashboard?person=user-1")}"`);
   });
 
   it("answers signed-out API calls with 401", async () => {
@@ -92,6 +92,7 @@ describe("requireAccess (auth wall)", () => {
     const html = await response.text();
     expect(html).toContain("The CEO");
     expect(html).toContain("admins have been told");
+    expect(html).toContain("Sign out");
   });
 
   it("lets a known person through", async () => {
