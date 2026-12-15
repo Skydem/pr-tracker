@@ -1,17 +1,14 @@
 export const HURRY_GAME_STYLES = `
-.hurry-trigger { position: relative; margin-top: 4px; padding: 6px 13px; border-radius: 999px; border: none; background: linear-gradient(100deg, #ff2e88, #ff7a18 55%, #ffd23f); color: #1a0633; font-family: "Bungee", "IBM Plex Mono", monospace; font-size: 11px; letter-spacing: 0.06em; cursor: pointer; box-shadow: 0 4px 16px -4px #ff2e88aa, inset 0 -2px 0 #0003; transition: transform 0.15s ease, box-shadow 0.15s ease; }
-.hurry-trigger:hover { transform: translateY(-1px) scale(1.04); box-shadow: 0 8px 22px -6px #ff2e88, inset 0 -2px 0 #0003; }
-.hurry-trigger:active { transform: scale(0.96); }
-.hurry-cooling { margin-top: 4px; color: var(--muted); }
-.badge-hurry { background: linear-gradient(100deg, #ff2e88, #ff7a18); color: #fff; animation: hurry-wobble 2.4s ease-in-out infinite; }
-@keyframes hurry-wobble { 0%, 86%, 100% { transform: rotate(0); } 90% { transform: rotate(-6deg) scale(1.08); } 95% { transform: rotate(5deg) scale(1.08); } }
-.row-hurried { --h: min(var(--hurry), 6); padding: calc(15px + var(--h) * 5px) calc(16px + var(--h) * 4px); border-left-width: calc(3px + var(--h) * 1.5px); background: color-mix(in oklch, var(--stop-bg) calc(var(--h) * 11%), var(--panel)); box-shadow: 0 0 0 calc(var(--h) * 1px) color-mix(in oklch, var(--stop) 28%, transparent), 0 calc(var(--h) * 3px) calc(var(--h) * 9px) color-mix(in oklch, var(--stop) 22%, transparent); }
+.hurry-trigger { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; margin-top: 2px; padding: 0 12px; border-radius: var(--radius-control); border: 1px solid color-mix(in oklch, var(--stop) 45%, var(--line-2)); background: var(--key-face); color: var(--stop); font-family: var(--font-display); font-size: 13px; font-weight: 600; cursor: pointer; box-shadow: var(--shadow-key); }
+.hurry-cooling { margin-top: 2px; color: var(--muted); }
+.badge-hurry { color: var(--stop); border-color: color-mix(in oklch, var(--stop) 40%, var(--line)); font-weight: 600; }
+.row-hurried { --h: min(var(--hurry), 6); padding: calc(14px + var(--h) * 5px) calc(16px + var(--h) * 3px); background: color-mix(in oklch, var(--stop-bg) calc(var(--h) * 14%), var(--panel)); box-shadow: inset calc(2px + var(--h) * 1px) 0 0 var(--stop); }
 .row-hurried .title { font-size: calc(16px + var(--h) * 2.6px); }
-.row-hurried .age { font-size: calc(17px + var(--h) * 3.2px); }
+.row-hurried .age { font-size: calc(22px + var(--h) * 3.2px); }
 .row-hurried .avatar-plain { width: calc(26px + var(--h) * 2px); height: calc(26px + var(--h) * 2px); }
 .row-hurry-max { animation: hurry-breathe 2.8s ease-in-out infinite; }
-@keyframes hurry-breathe { 50% { box-shadow: 0 0 0 7px color-mix(in oklch, var(--stop) 38%, transparent), 0 20px 60px color-mix(in oklch, var(--stop) 35%, transparent); } }
-@media (prefers-reduced-motion: reduce) { .badge-hurry, .row-hurry-max { animation: none; } }
+@keyframes hurry-breathe { 50% { box-shadow: inset 8px 0 0 var(--stop), inset 0 0 0 2px color-mix(in oklch, var(--stop) 45%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .row-hurry-max { animation: none; } }
 
 .hg { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; overflow: hidden; color: #fff; font-family: "IBM Plex Sans", system-ui, sans-serif; background: radial-gradient(120% 90% at 50% 45%, #2a0b4d 0%, #12032a 45%, #05010d 100%); opacity: 0; transition: opacity 0.25s ease; outline: none; --heat: hsl(190 100% 60%); --p: 0; }
 .hg-on { opacity: 1; }

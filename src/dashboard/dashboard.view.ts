@@ -5,7 +5,6 @@ import {
   type PRHeadlineState,
   type ReviewerState,
 } from "../utils/review-state.js";
-import { ACTIVITY_EVENT_TOKENS } from "../utils/activity.js";
 import type {
   ActivityEntry,
   ActivityFeed,
@@ -59,7 +58,7 @@ function formatTimestamp(value: Date): string {
 }
 
 function icon(state: ReviewerState, size: number): string {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="var(--${STATE_TOKENS[state]})" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[state]}</svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="var(--${STATE_TOKENS[state]})" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[state]}</svg>`;
 }
 
 function firstName(displayName: string): string {
@@ -100,7 +99,7 @@ function requestCommitReviewControl(pr: BoardPullRequest, now: Date): string {
     .map((commit, index) => {
       const count = index + 1;
       const scope = count === total ? "whole branch" : count === 1 ? "latest commit only" : `last ${count} commits`;
-      return `<label class="rr-commit"><input type="radio" name="fromHash" value="${escapeHtml(commit.hash)}" data-link="${escapeHtml(commit.linkToHead)}" data-count="${count}"${index === 0 ? " checked" : ""}><span class="rr-commit-body"><span class="rr-commit-line"><span class="mono muted">${escapeHtml(commit.shortHash)}</span><span class="rr-commit-summary">${escapeHtml(commit.summary)}</span></span><span class="small muted">${escapeHtml(commit.authorName)} · ${escapeHtml(formatAge(now.getTime() - commit.firstSeenAt.getTime()))} ago · ${escapeHtml(scope)}</span></span></label>`;
+      return `<label class="rr-commit"><input type="radio" name="fromHash" value="${escapeHtml(commit.hash)}" data-link="${escapeHtml(commit.linkToHead)}" data-count="${count}"${index === 0 ? " checked" : ""}><span class="rr-commit-body"><span class="rr-commit-line"><span class="mono muted">${escapeHtml(commit.shortHash)}</span><span class="rr-commit-summary">${escapeHtml(commit.summary)}</span></span><span class="small muted">${escapeHtml(commit.authorName)}, ${escapeHtml(formatAge(now.getTime() - commit.firstSeenAt.getTime()))} ago, ${escapeHtml(scope)}</span></span></label>`;
     })
     .join("");
 
@@ -214,6 +213,15 @@ function hurryRowStyle(pr: BoardPullRequest): string {
   return pr.hurry.count > 0 ? ` style="--hurry:${pr.hurry.count}"` : "";
 }
 
+function owesViewerReview(pr: BoardPullRequest, viewerId: string | null): boolean {
+  if (viewerId === null) return false;
+  return pr.reviewers.some(
+    (reviewer) =>
+      reviewer.userId === viewerId &&
+      (reviewer.state === "AWAITING_FIRST_REVIEW" || reviewer.state === "AWAITING_RE_REVIEW")
+  );
+}
+
 interface PrRowOptions {
   authorControls?: boolean;
   adminControls?: boolean;
@@ -245,10 +253,12 @@ function prRow(pr: BoardPullRequest, options: PrRowOptions = {}): string {
     (viewerReviewer.manualReReviewPending || viewerReviewer.pendingCommitCount > 0);
   const now = options.now ?? new Date();
 
-  return `<div class="row row-${token}${hurryRowClasses(pr)}"${hurryRowStyle(pr)}>
+  const yours = owesViewerReview(pr, options.hurrierId ?? viewerUserId) ? " row-yours" : "";
+
+  return `<div class="row row-${token}${yours}${hurryRowClasses(pr)}"${hurryRowStyle(pr)}>
   <div class="row-main">
     <div class="row-title"><span class="mono muted">#${pr.bitbucketId}</span><span class="title">${titleCell}</span>${pr.stale ? '<span class="badge badge-wait">Stale</span>' : ""}${hurryBadge(pr)}${aiReviewBadge(pr)}</div>
-    <div class="mono small meta">${escapeHtml(pr.repositorySlug)} &nbsp;·&nbsp; ${escapeHtml(pr.sourceBranch)} → ${escapeHtml(pr.destBranch)}</div>
+    <div class="meta-line small"><span class="mono">${escapeHtml(pr.repositorySlug)}</span><span class="mono">${escapeHtml(pr.sourceBranch)} → ${escapeHtml(pr.destBranch)}</span></div>
   </div>
   <div class="row-author"><span class="avatar avatar-plain">${escapeHtml(initials(pr.authorName))}</span><span class="small">${escapeHtml(pr.authorName)}</span></div>
   <div class="row-reviewers">${pr.reviewers.map(reviewerChip).join("") || '<span class="small muted">none</span>'}</div>
@@ -286,7 +296,7 @@ function personCard(person: PersonLoad): string {
   return `<a class="person" href="/dashboard?person=${encodeURIComponent(person.userId)}">
   <div class="person-head"><span class="avatar avatar-plain">${escapeHtml(initials(person.displayName))}</span><span class="person-name">${escapeHtml(person.displayName)}</span><span class="mono person-count">${person.awaitingTotal}</span></div>
   <div class="bar">${loadBar(person)}</div>
-  <div class="mono small muted">${escapeHtml(parts.join(" · ")) || "nothing assigned"}</div>
+  <div class="small muted">${escapeHtml(parts.join(", ")) || "nothing assigned"}</div>
 </a>`;
 }
 
@@ -353,33 +363,29 @@ function activityTimeAgo(entry: ActivityEntry, now: Date): string {
 }
 
 function activityRow(entry: ActivityEntry, now: Date): string {
-  const token = ACTIVITY_EVENT_TOKENS[entry.eventType];
   const prLink = entry.prUrl
     ? `<a href="${escapeHtml(entry.prUrl)}" rel="noreferrer noopener" target="_blank">#${entry.bitbucketId} ${escapeHtml(entry.prTitle)}</a>`
     : `<span class="mono">#${entry.bitbucketId}</span> ${escapeHtml(entry.prTitle)}`;
 
   return `<div class="activity-row">
-  <i class="dot dot-${token}"></i>
   <div class="activity-main">
     <div class="activity-message">${escapeHtml(entry.message)}</div>
-    <div class="mono small muted">${prLink} &nbsp;·&nbsp; ${escapeHtml(entry.repositorySlug)} &nbsp;·&nbsp; ${escapeHtml(activityTimeAgo(entry, now))}</div>
+    <div class="meta-line small">${prLink}<span class="mono">${escapeHtml(entry.repositorySlug)}</span><span>${escapeHtml(activityTimeAgo(entry, now))}</span></div>
   </div>
 </div>`;
 }
 
 function activityRailItem(entry: ActivityEntry, now: Date): string {
-  const token = ACTIVITY_EVENT_TOKENS[entry.eventType];
   return `<div class="activity-item">
-  <i class="dot dot-${token}"></i>
   <div class="activity-item-body">
     <div class="small">${escapeHtml(entry.message)}</div>
-    <div class="mono small muted">${escapeHtml(activityTimeAgo(entry, now))}</div>
+    <div class="small muted">${escapeHtml(activityTimeAgo(entry, now))}</div>
   </div>
 </div>`;
 }
 
 function countPill(token: string, count: number, label: string): string {
-  return `<span class="pill pill-${token}"><i class="dot dot-${token}"></i>${count} ${escapeHtml(label)}</span>`;
+  return `<span class="pill pill-${token}"><span class="pill-count">${count}</span><span class="pill-label">${escapeHtml(label)}</span></span>`;
 }
 
 function emptyState(message: string): string {
@@ -391,7 +397,7 @@ function legend(): string {
     (state) =>
       `<span class="legend-item">${icon(state, 13)}<span class="small">${escapeHtml(REVIEWER_STATE_LABELS[state])}</span></span>`
   );
-  return `<div class="legend"><span class="caps muted">Legend</span>${entries.join("")}</div>`;
+  return `<div class="legend">${entries.join("")}</div>`;
 }
 
 export function renderBoard(board: Board, viewer: Viewer | null = null): string {
@@ -415,10 +421,10 @@ export function renderBoard(board: Board, viewer: Viewer | null = null): string 
     picker: personPicker(board.everyone, null, viewer?.userId ?? null),
     tabs: tabs("board", null),
     pills: [
-      countPill("stop", board.counts.BLOCKED, "blocked"),
-      countPill("rere", board.counts.AWAITING_RE_REVIEW, "re-review"),
-      countPill("wait", board.counts.AWAITING_FIRST_REVIEW, "waiting"),
-      countPill("ok", board.counts.READY_TO_MERGE, "ready"),
+      countPill("stop", board.counts.BLOCKED, "Blocked"),
+      countPill("rere", board.counts.AWAITING_RE_REVIEW, "Re-review"),
+      countPill("wait", board.counts.AWAITING_FIRST_REVIEW, "Waiting"),
+      countPill("ok", board.counts.READY_TO_MERGE, "Ready"),
     ].join(""),
     body: `<div class="split">
   <div class="main">
@@ -427,7 +433,7 @@ export function renderBoard(board: Board, viewer: Viewer | null = null): string 
     ${legend()}
   </div>
   <aside class="rail">
-    <div class="caps muted">Load by person</div>
+    <h2 class="rail-title">Load by person</h2>
     <div class="rail-list">${rail}</div>
     <div class="rail-note">Stale after ${board.staleDays} day${board.staleDays === 1 ? "" : "s"} without activity.</div>
   </aside>
@@ -454,7 +460,7 @@ export function renderPersonBoard(
     viewerUserIdForRow: string | null = null
   ): string =>
     `<section class="section">
-  <div class="section-head"><span class="section-title">${escapeHtml(title)}</span><span class="mono section-count">${prs.length}</span><span class="small muted">${escapeHtml(note)}</span></div>
+  <div class="section-head"><h2 class="section-title">${escapeHtml(title)}</h2><span class="mono section-count">${prs.length}</span><span class="small muted">${escapeHtml(note)}</span></div>
   <div class="rows">${
     prs.length > 0
       ? prs
@@ -494,9 +500,9 @@ export function renderPersonBoard(
     </div>
   </div>
   <aside class="rail">
-    <div class="caps muted">Recent activity</div>
+    <h2 class="rail-title">Recent activity</h2>
     <div class="rail-list activity-list">${activityItems}</div>
-    <a class="rail-note" href="/dashboard/activity?person=${encodeURIComponent(person.userId)}">View all activity &rarr;</a>
+    <a class="rail-note" href="/dashboard/activity?person=${encodeURIComponent(person.userId)}">View all activity</a>
   </aside>
 </div>`,
     viewer,
@@ -521,7 +527,7 @@ export function renderActivity(
     : "";
 
   return layout({
-    heading: person ? `${person.displayName} · Recent updates` : "Recent updates",
+    heading: person ? `Recent updates for ${person.displayName}` : "Recent updates",
     subheading: `${activity.entries.length} shown`,
     picker: personPicker(
       board.everyone,
@@ -663,22 +669,24 @@ function layout(input: LayoutInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>${escapeHtml(input.heading)} · PR Tracker</title>
+<title>${escapeHtml(input.heading)}, PR Tracker</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bungee&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bungee&family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>${DASHBOARD_STYLES}${HURRY_GAME_STYLES}</style>
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="mark"></span><span class="wordmark">${escapeHtml(input.heading)}</span>${input.badge ? `<span class="you-tag">${escapeHtml(input.badge)}</span>` : ""}<span class="small muted">${escapeHtml(input.subheading)}</span></div>
-  <div class="topbar-right">${input.pills}${authControls(input.viewer)}<button type="button" class="theme" data-theme-toggle aria-label="Toggle dark and light theme"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg></button></div>
+  <div class="topbar-left"><a class="brand" href="/dashboard"><span class="mark"></span><span class="wordmark">PR Tracker</span></a>${input.tabs}</div>
+  <div class="topbar-right">${authControls(input.viewer)}<button type="button" class="theme" data-theme-toggle aria-label="Toggle dark and light theme"><svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg></button></div>
 </header>
-${input.tabs}
-${input.picker}
-${linkReviewBox(input.viewer)}
+<section class="page-head">
+  <div class="page-head-text"><div class="page-title-row"><h1 class="page-title">${escapeHtml(input.heading)}</h1>${input.badge ? `<span class="you-tag">${escapeHtml(input.badge)}</span>` : ""}</div>${input.subheading ? `<p class="page-sub">${escapeHtml(input.subheading)}</p>` : ""}</div>
+  ${input.pills ? `<div class="counts">${input.pills}</div>` : ""}
+</section>
+${input.picker || input.viewer?.userId ? `<div class="toolbar">${input.picker}${linkReviewBox(input.viewer)}</div>` : ""}
 <main>${input.body}</main>
-<footer class="foot mono muted">Updated ${escapeHtml(formatTimestamp(input.generatedAt))} · read-only</footer>
+<footer class="foot"><span class="mono">Updated ${escapeHtml(formatTimestamp(input.generatedAt))}</span><span>Read-only view of GitHub</span></footer>
 <script>
 (function () {
   var key = "pr-tracker-theme";
@@ -792,7 +800,7 @@ ${linkReviewBox(input.viewer)}
         return response.json().catch(function () { return {}; }).then(function (body) {
           if (response.ok) {
             result.className = "small link-result link-ok";
-            result.textContent = "Marked " + body.reviewed + " commit" + (body.reviewed === 1 ? "" : "s") + " on #" + body.bitbucketId + " as reviewed" + (body.remaining > 0 ? " · " + body.remaining + " still requested from you" : "") + ".";
+            result.textContent = "Marked " + body.reviewed + " commit" + (body.reviewed === 1 ? "" : "s") + " on #" + body.bitbucketId + " as reviewed" + (body.remaining > 0 ? ", " + body.remaining + " still requested from you" : "") + ".";
             input.value = "";
             setTimeout(function () { window.location.reload(); }, 1500);
             return;
