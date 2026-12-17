@@ -222,6 +222,9 @@ async function handleReviewEvent(event: GitHubPullRequestReviewEvent): Promise<v
 
   if (event.action === "dismissed") {
     const pr = await prService.createOrUpdatePR(toIncomingPullRequest(event.pull_request));
+    const reviewer = await userService.getUserByGithubId(reviewerUser.id);
+    const stored = pr.reviewers.find((entry) => entry.userId === reviewer?.id);
+    if (stored?.status === "APPROVED") return;
     await prService.updateReviewerStatus(pr.id, reviewerUser.id, "PENDING");
     return;
   }
@@ -236,10 +239,27 @@ async function handleReviewEvent(event: GitHubPullRequestReviewEvent): Promise<v
     return;
   }
 
+  if (event.review.state.toUpperCase() === "COMMENTED" && !isBot(reviewerUser)) {
+    await handleCommentReview(event, reviewerUser);
+  }
+
   if (event.review.body?.trim()) {
     await handleComment(event.repository, event.pull_request.number, reviewerUser, () =>
       prService.createOrUpdatePR(toIncomingPullRequest(event.pull_request))
     );
+  }
+}
+
+async function handleCommentReview(event: GitHubPullRequestReviewEvent, reviewerUser: GitHubUser): Promise<void> {
+  const pr = await prService.createOrUpdatePR(toIncomingPullRequest(event.pull_request));
+  const reviewer = await userService.findOrCreateGithubUser(reviewerUser);
+  const stored = pr.reviewers.find((entry) => entry.userId === reviewer.id);
+  if (!stored) return;
+
+  await prService.logEvent(pr.id, "PR_REVIEW_COMMENTED", reviewerUser.id, { reviewer: reviewer.displayName });
+  await commitService.resolvePendingOnVerdict(pr.id, reviewer.id);
+  if (stored.status !== "APPROVED") {
+    await prService.updateReviewerStatus(pr.id, reviewerUser.id, "CHANGES_REQUESTED");
   }
 }
 
@@ -309,7 +329,7 @@ async function hasReviewedBefore(pr: PRWithReviewers, userId: string): Promise<b
     where: {
       pullRequestId: pr.id,
       actorId: userId,
-      eventType: { in: ["PR_APPROVED", "PR_CHANGES_REQUESTED", "PR_RE_REVIEWED"] },
+      eventType: { in: ["PR_APPROVED", "PR_CHANGES_REQUESTED", "PR_RE_REVIEWED", "PR_REVIEW_COMMENTED"] },
     },
     select: { id: true },
   });

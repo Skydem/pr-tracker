@@ -76,7 +76,7 @@ function resolveReviewerVerdict(
   events: ReviewEvent[],
   pendingCommitsSince: Date | null
 ): { state: ReviewerState; since: Date } {
-  const lastVerdict = lastVerdictBy(userId, events);
+  const lastVerdict = effectiveVerdictBy(userId, events);
   const hasReviewedBefore = lastVerdict !== null || status !== "PENDING";
 
   if (pendingCommitsSince !== null && hasReviewedBefore) {
@@ -89,14 +89,18 @@ function resolveReviewerVerdict(
     return { state: "AWAITING_FIRST_REVIEW", since: prCreatedAt };
   }
 
+  if (lastVerdict.eventType === "PR_APPROVED") {
+    const requestedSince = earliestManualRequestAfter(userId, lastVerdict.createdAt, events);
+    if (status === "PENDING" && requestedSince !== null) {
+      return { state: "AWAITING_RE_REVIEW", since: requestedSince };
+    }
+    return { state: "APPROVED", since: lastVerdict.createdAt };
+  }
+
   if (status === "PENDING") {
     const since =
       earliestReReviewTriggerAfter(userId, lastVerdict.createdAt, events) ?? lastVerdict.createdAt;
     return { state: "AWAITING_RE_REVIEW", since };
-  }
-
-  if (lastVerdict.eventType === "PR_APPROVED") {
-    return { state: "APPROVED", since: lastVerdict.createdAt };
   }
 
   const pushSince = earliestReReviewTriggerAfter(userId, lastVerdict.createdAt, events);
@@ -116,6 +120,34 @@ function earliestReReviewTriggerAfter(
       event.eventType === "PR_RE_REVIEW_REQUESTED" && event.actorId === userId;
     if ((!isPush && !isManualRequest) || event.createdAt <= after) return earliest;
     return earliest === null || event.createdAt < earliest ? event.createdAt : earliest;
+  }, null);
+}
+
+function earliestManualRequestAfter(userId: string, after: Date, events: ReviewEvent[]): Date | null {
+  return events.reduce<Date | null>((earliest, event) => {
+    const isManualRequest = event.eventType === "PR_RE_REVIEW_REQUESTED" && event.actorId === userId;
+    if (!isManualRequest || event.createdAt <= after) return earliest;
+    return earliest === null || event.createdAt < earliest ? event.createdAt : earliest;
+  }, null);
+}
+
+function effectiveVerdictBy(userId: string, events: ReviewEvent[]): ReviewEvent | null {
+  const decision = lastVerdictBy(userId, events);
+  const commentReview = lastCommentReviewBy(userId, events);
+  if (commentReview === null) return decision;
+  if (decision !== null && commentReview.createdAt <= decision.createdAt) return decision;
+  if (decision?.eventType === "PR_APPROVED") {
+    const eventsBeforeComment = events.filter((event) => event.createdAt < commentReview.createdAt);
+    const askedAgain = earliestManualRequestAfter(userId, decision.createdAt, eventsBeforeComment) !== null;
+    if (!askedAgain) return decision;
+  }
+  return { ...commentReview, eventType: "PR_CHANGES_REQUESTED" };
+}
+
+function lastCommentReviewBy(userId: string, events: ReviewEvent[]): ReviewEvent | null {
+  return events.reduce<ReviewEvent | null>((latest, event) => {
+    if (event.actorId !== userId || event.eventType !== "PR_REVIEW_COMMENTED") return latest;
+    return latest === null || event.createdAt > latest.createdAt ? event : latest;
   }, null);
 }
 

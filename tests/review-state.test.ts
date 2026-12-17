@@ -25,6 +25,14 @@ function push(actorId: string, iso: string): ReviewEvent {
   return { eventType: "PR_COMMITS_PUSHED", actorId, createdAt: at(iso) };
 }
 
+function reReviewRequested(actorId: string, iso: string): ReviewEvent {
+  return { eventType: "PR_RE_REVIEW_REQUESTED", actorId, createdAt: at(iso) };
+}
+
+function commentReview(actorId: string, iso: string): ReviewEvent {
+  return { eventType: "PR_REVIEW_COMMENTED", actorId, createdAt: at(iso) };
+}
+
 function update(actorId: string, iso: string): ReviewEvent {
   return { eventType: "PR_UPDATED", actorId, createdAt: at(iso) };
 }
@@ -130,9 +138,32 @@ describe("deriveReviewerState", () => {
     );
   });
 
-  it("treats a withdrawn approval as awaiting a re-review", () => {
-    const events = [approval("user-1", "2026-08-01T10:00:00Z")];
+  it("keeps an approval GitHub dismissed after a push", () => {
+    const events = [
+      approval("user-1", "2026-08-01T10:00:00Z"),
+      push("author", "2026-08-02T10:00:00Z"),
+    ];
+    expect(deriveReviewerState("PENDING", "user-1", events)).toBe("APPROVED");
+  });
+
+  it("puts an approver into re-review only when someone asks for it", () => {
+    const events = [
+      approval("user-1", "2026-08-01T10:00:00Z"),
+      push("author", "2026-08-02T10:00:00Z"),
+      reReviewRequested("user-1", "2026-08-03T10:00:00Z"),
+    ];
     expect(deriveReviewerState("PENDING", "user-1", events)).toBe("AWAITING_RE_REVIEW");
+    expect(deriveReviewerStateSince(at("2026-07-30T10:00:00Z"), "PENDING", "user-1", events)).toEqual(
+      at("2026-08-03T10:00:00Z")
+    );
+  });
+
+  it("ignores a re-review request that predates the approval", () => {
+    const events = [
+      reReviewRequested("user-1", "2026-08-01T10:00:00Z"),
+      approval("user-1", "2026-08-02T10:00:00Z"),
+    ];
+    expect(deriveReviewerState("PENDING", "user-1", events)).toBe("APPROVED");
   });
 
   it("ignores verdicts made by other reviewers", () => {
@@ -148,6 +179,67 @@ describe("deriveReviewerState", () => {
       "CHANGES_REQUESTED"
     );
     expect(deriveReviewerState("APPROVED", "user-1", [])).toBe("APPROVED");
+  });
+});
+
+describe("deriveReviewerState with comment reviews", () => {
+  it("hands the PR back to the author when a re-review is done with comments", () => {
+    const events = [
+      changesRequested("user-1", "2026-08-01T10:00:00Z"),
+      push("author", "2026-08-02T10:00:00Z"),
+      commentReview("user-1", "2026-08-03T10:00:00Z"),
+    ];
+    expect(deriveReviewerState("CHANGES_REQUESTED", "user-1", events)).toBe("CHANGES_REQUESTED");
+    expect(deriveReviewerStateSince(at("2026-07-30T10:00:00Z"), "CHANGES_REQUESTED", "user-1", events)).toEqual(
+      at("2026-08-03T10:00:00Z")
+    );
+  });
+
+  it("asks for a re-review again once the author pushes after the comments", () => {
+    const events = [
+      changesRequested("user-1", "2026-08-01T10:00:00Z"),
+      commentReview("user-1", "2026-08-03T10:00:00Z"),
+      push("author", "2026-08-04T10:00:00Z"),
+    ];
+    expect(deriveReviewerState("CHANGES_REQUESTED", "user-1", events)).toBe("AWAITING_RE_REVIEW");
+    expect(deriveReviewerStateSince(at("2026-07-30T10:00:00Z"), "CHANGES_REQUESTED", "user-1", events)).toEqual(
+      at("2026-08-04T10:00:00Z")
+    );
+  });
+
+  it("counts a first review done with comments as a review", () => {
+    const events = [commentReview("user-1", "2026-08-01T10:00:00Z")];
+    expect(deriveReviewerState("CHANGES_REQUESTED", "user-1", events)).toBe("CHANGES_REQUESTED");
+    expect(deriveReviewerState("PENDING", "user-1", [...events, push("author", "2026-08-02T10:00:00Z")])).toBe(
+      "AWAITING_RE_REVIEW"
+    );
+  });
+
+  it("keeps an approval when the approver only adds comments", () => {
+    const events = [
+      approval("user-1", "2026-08-01T10:00:00Z"),
+      commentReview("user-1", "2026-08-02T10:00:00Z"),
+      push("author", "2026-08-03T10:00:00Z"),
+    ];
+    expect(deriveReviewerState("APPROVED", "user-1", events)).toBe("APPROVED");
+  });
+
+  it("answers a requested re-review of an approver with the comment review", () => {
+    const events = [
+      approval("user-1", "2026-08-01T10:00:00Z"),
+      reReviewRequested("user-1", "2026-08-02T10:00:00Z"),
+      commentReview("user-1", "2026-08-03T10:00:00Z"),
+    ];
+    expect(deriveReviewerState("CHANGES_REQUESTED", "user-1", events)).toBe("CHANGES_REQUESTED");
+  });
+
+  it("lets a later verdict override the comment review", () => {
+    const events = [
+      commentReview("user-1", "2026-08-01T10:00:00Z"),
+      approval("user-1", "2026-08-02T10:00:00Z"),
+      push("author", "2026-08-03T10:00:00Z"),
+    ];
+    expect(deriveReviewerState("APPROVED", "user-1", events)).toBe("APPROVED");
   });
 });
 

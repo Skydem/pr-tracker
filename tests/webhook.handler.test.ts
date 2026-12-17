@@ -365,16 +365,71 @@ describe("GitHub webhook handler", () => {
       expect(commentDebouncer.bufferComment).not.toHaveBeenCalled();
     });
 
+    it("commented by a reviewer: logs a comment review and hands the PR back to the author", async () => {
+      vi.mocked(prService.createOrUpdatePR).mockResolvedValueOnce({
+        ...storedPR,
+        reviewers: [{ userId: "u-sarah", status: "PENDING" }],
+      } as never);
+
+      await handleGitHubEvent("pull_request_review", reviewEvent("commented", testUsers.reviewer1, ""));
+
+      expect(prService.logEvent).toHaveBeenCalledWith("pr-42", "PR_REVIEW_COMMENTED", testUsers.reviewer1.id, {
+        reviewer: "Sarah Reviewer",
+      });
+      expect(commitService.resolvePendingOnVerdict).toHaveBeenCalledWith("pr-42", "u-sarah");
+      expect(prService.updateReviewerStatus).toHaveBeenCalledWith("pr-42", testUsers.reviewer1.id, "CHANGES_REQUESTED");
+    });
+
+    it("commented by an approver: logs it but keeps the approval", async () => {
+      vi.mocked(prService.createOrUpdatePR).mockResolvedValueOnce({
+        ...storedPR,
+        reviewers: [{ userId: "u-sarah", status: "APPROVED" }],
+      } as never);
+
+      await handleGitHubEvent("pull_request_review", reviewEvent("commented", testUsers.reviewer1, ""));
+
+      expect(prService.logEvent).toHaveBeenCalledWith("pr-42", "PR_REVIEW_COMMENTED", testUsers.reviewer1.id, {
+        reviewer: "Sarah Reviewer",
+      });
+      expect(prService.updateReviewerStatus).not.toHaveBeenCalled();
+    });
+
+    it("commented by someone who is not a reviewer (e.g. the author replying): no review logged", async () => {
+      await handleGitHubEvent("pull_request_review", reviewEvent("commented", testUsers.author, ""));
+
+      expect(prService.logEvent).not.toHaveBeenCalled();
+      expect(prService.updateReviewerStatus).not.toHaveBeenCalled();
+    });
+
     it("ignores approvals from bots", async () => {
       await handleGitHubEvent("pull_request_review", reviewEvent("approved", testUsers.bot));
 
       expect(prService.updateReviewerStatus).not.toHaveBeenCalled();
     });
 
-    it("dismissed: the reviewer's verdict no longer stands", async () => {
-      await handleGitHubEvent("pull_request_review", { ...reviewEvent("approved", testUsers.reviewer1), action: "dismissed" });
+    it("dismissed: a dismissed changes request no longer stands", async () => {
+      vi.mocked(userService.getUserByGithubId).mockResolvedValueOnce({ id: "u-sarah" } as never);
+      vi.mocked(prService.createOrUpdatePR).mockResolvedValueOnce({
+        ...storedPR,
+        reviewers: [{ userId: "u-sarah", status: "CHANGES_REQUESTED" }],
+      } as never);
+
+      await handleGitHubEvent("pull_request_review", { ...reviewEvent("changes_requested", testUsers.reviewer1), action: "dismissed" });
 
       expect(prService.updateReviewerStatus).toHaveBeenCalledWith("pr-42", testUsers.reviewer1.id, "PENDING");
+      expect(prService.logEvent).not.toHaveBeenCalled();
+    });
+
+    it("dismissed: an approval GitHub dismissed on push still stands", async () => {
+      vi.mocked(userService.getUserByGithubId).mockResolvedValueOnce({ id: "u-sarah" } as never);
+      vi.mocked(prService.createOrUpdatePR).mockResolvedValueOnce({
+        ...storedPR,
+        reviewers: [{ userId: "u-sarah", status: "APPROVED" }],
+      } as never);
+
+      await handleGitHubEvent("pull_request_review", { ...reviewEvent("approved", testUsers.reviewer1), action: "dismissed" });
+
+      expect(prService.updateReviewerStatus).not.toHaveBeenCalled();
       expect(prService.logEvent).not.toHaveBeenCalled();
     });
   });

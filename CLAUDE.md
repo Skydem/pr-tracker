@@ -20,6 +20,9 @@ npm run db:push      # Push schema changes (dev only, no migration)
 npm run close:bitbucket-prs -- --dry-run    # Preview
 npm run close:bitbucket-prs                 # Mark them DECLINED
 
+# One-off: log "Comment" reviews submitted on open GitHub PRs before PR_REVIEW_COMMENTED existed
+npm run backfill:comment-reviews -- --dry-run
+
 # Docker
 docker compose up -d    # Start PostgreSQL + app
 docker compose logs app # View app logs
@@ -74,12 +77,13 @@ Server-rendered HTML at `/dashboard` (`/` redirects there). No client-side frame
 
 `deriveReviewerState` derives a reviewer's state from our own `PREvent` log, not from the stored GitHub status. This is deliberate: a `CHANGES_REQUESTED` review stays on GitHub after new commits land, so trusting it would pin a reviewer to a verdict they gave against code the author has since replaced.
 
-Two rules, and the asymmetry between them is intentional:
+Three rules, and the asymmetry between the first two is intentional:
 
 - **`CHANGES_REQUESTED` is stale once the author pushes** → `AWAITING_RE_REVIEW`. The reviewer asked for changes, the changes arrived, the ball is back in their court.
-- **`APPROVED` is terminal** unless the author explicitly requests commits (see Commit Review below). A push never revokes it. Someone who approved has signed off and stopped caring; dragging them back would flood the board with re-reviews every time a branch is rebased. Note that a rebase changes commit hashes without changing content, so a hash-based rule would otherwise invalidate approvals for no reason.
+- **`APPROVED` is terminal** unless someone explicitly asks for a re-review: a commit request (see Commit Review below), the tracker's whole-PR re-review request, or a GitHub re-request (`PR_RE_REVIEW_REQUESTED`). A push never revokes it, and neither does GitHub dismissing the approval: our rulesets dismiss stale approvals on every push, so a `dismissed` webhook for a reviewer stored as `APPROVED` is ignored. The new commits show as "+N new" instead, as on Bitbucket. Someone who approved has signed off and stopped caring; dragging them back would flood the board with re-reviews every time a branch is rebased. Note that a rebase changes commit hashes without changing content, so a hash-based rule would otherwise invalidate approvals for no reason.
+- **A review submitted as "Comment" (`PR_REVIEW_COMMENTED`) counts as a review that hands the PR back to the author**: it acts like `CHANGES_REQUESTED` from its own time (the next push makes it a re-review again), for a first review too. It does not override an approval unless a re-review was requested after that approval; a later approve/request changes overrides it. Plain conversation comments (`PR_COMMENT_ADDED`) never count.
 
-The stored `PRReviewer.status` is only a fallback for reviewers with no logged verdict (PRs imported before the tracker ran), plus the `PENDING` case, which means the verdict was dismissed or re-requested on GitHub and does count as a re-review.
+The stored `PRReviewer.status` is only a fallback for reviewers with no logged verdict (PRs imported before the tracker ran), plus the `PENDING` case: after `CHANGES_REQUESTED` it counts as a re-review; after `APPROVED` only when a `PR_RE_REVIEW_REQUESTED` for that reviewer follows the approval.
 
 PR headline state (`derivePRState`) is the worst reviewer state, in priority order `BLOCKED` > `AWAITING_RE_REVIEW` > `AWAITING_FIRST_REVIEW` > `READY_TO_MERGE`, or `NO_REVIEWERS` when there are none. That order also drives board sorting, with older PRs first within a state.
 
@@ -172,7 +176,7 @@ Every PR's commit list is stored (`PRCommit`), so an author can ask for a re-rev
 `POST /webhooks/github`, signed with `X-Hub-Signature-256` over the **raw body** (`express.json({ verify })` keeps it as `req.rawBody`; `GITHUB_WEBHOOK_SECRET` unset = unverified). Events for repositories outside `GITHUB_REPOS` are ignored (an org-level webhook sends every repo). `ping` → 200.
 
 - `pull_request`: `opened` (create, sync commits, `PR_CREATED`, DM reviewers), `synchronize` (push: `PR_COMMITS_PUSHED` via head SHA change, DM reviewers who requested changes), `edited`/`reopened`/`ready_for_review`/`converted_to_draft` (update only), `review_requested` (a reviewer who already gave a verdict → GitHub's **re-request**: status `PENDING` + `PR_RE_REVIEW_REQUESTED` + DM; a reviewer added to a PR older than 60 s → "new PR" DM to them only, so the `opened` + `review_requested` burst at creation does not double-notify; team requests ignored), `review_request_removed` (drop that reviewer), `closed` (`merged` → `MERGED`/`PR_MERGED`, else `DECLINED`/`PR_DECLINED`).
-- `pull_request_review`: `submitted` approved / changes_requested → verdict (drive-by reviewers are added as reviewers; the author and bots are ignored), commented with a body → comment; `dismissed` → status `PENDING`.
+- `pull_request_review`: `submitted` approved / changes_requested → verdict (drive-by reviewers are added as reviewers; the author and bots are ignored), commented → `PR_REVIEW_COMMENTED` for a reviewer of the PR (any body; resolves their requested commits; status → `CHANGES_REQUESTED` unless stored `APPROVED`), plus a comment when it has a body; `dismissed` → status `PENDING`, except for a reviewer stored as `APPROVED` (GitHub's stale-approval dismissal on push), which is ignored.
 - `pull_request_review_comment` created, `issue_comment` created on a PR → `PR_COMMENT_ADDED` + comment debouncer. An `issue_comment` on a PR the tracker has never seen imports it through the API (`src/github/import.ts`).
 
 **Reviewers on GitHub**: GitHub removes a reviewer from `requested_reviewers` once they submit a review, so `createOrUpdatePR` only **adds** requested reviewers; removal happens only on `review_request_removed`. `/pr admin init` (and the import path) rebuild reviewers and verdicts from `GET /pulls/{n}/reviews` (`toIncomingPullRequest(pr, reviews)`: latest APPROVED/CHANGES_REQUESTED/DISMISSED per user; someone currently re-requested is `PENDING`).

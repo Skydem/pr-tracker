@@ -14,7 +14,8 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:push": "prisma db push",
-    "close:bitbucket-prs": "tsx scripts/close-bitbucket-prs.ts"
+    "close:bitbucket-prs": "tsx scripts/close-bitbucket-prs.ts",
+    "backfill:comment-reviews": "tsx scripts/backfill-comment-reviews.ts"
   },
   "keywords": [
     "github",

@@ -115,6 +115,7 @@ describe("DashboardService", () => {
           ],
           events: [
             { eventType: "PR_APPROVED", actorId: people.mike.id, createdAt: new Date("2026-08-19T09:00:00Z") },
+            { eventType: "PR_RE_REVIEW_REQUESTED", actorId: people.mike.id, createdAt: new Date("2026-08-19T12:00:00Z") },
             { eventType: "PR_UPDATED", actorId: people.john.id, createdAt: new Date("2026-08-20T10:00:00Z") },
           ],
         }),
@@ -143,6 +144,7 @@ describe("DashboardService", () => {
             { eventType: "PR_APPROVED", actorId: people.sarah.id, createdAt: new Date("2026-08-18T09:00:00Z") },
             { eventType: "PR_CHANGES_REQUESTED", actorId: people.mike.id, createdAt: new Date("2026-08-18T09:00:00Z") },
             { eventType: "PR_COMMITS_PUSHED", actorId: people.john.id, createdAt: new Date("2026-08-19T09:00:00Z") },
+            { eventType: "PR_RE_REVIEW_REQUESTED", actorId: people.sarah.id, createdAt: new Date("2026-08-19T10:00:00Z") },
           ],
         }),
       ] as never);
@@ -154,6 +156,25 @@ describe("DashboardService", () => {
       expect(sarah!.manualReReviewPending).toBe(true);
       expect(mike!.state).toBe("AWAITING_RE_REVIEW");
       expect(mike!.manualReReviewPending).toBe(false);
+    });
+
+    it("keeps an approval GitHub dismissed on push, showing the new commits instead", async () => {
+      vi.mocked(prisma.pullRequest.findMany).mockResolvedValue([
+        prRecord({
+          reviewers: [reviewer(people.sarah, "PENDING")],
+          events: [
+            { eventType: "PR_APPROVED", actorId: people.sarah.id, createdAt: new Date("2026-08-18T09:00:00Z") },
+            { eventType: "PR_COMMITS_PUSHED", actorId: people.john.id, createdAt: new Date("2026-08-19T09:00:00Z") },
+          ],
+        }),
+      ] as never);
+
+      const board = await service.getBoard(NOW);
+      const pr = board.pullRequests[0]!;
+
+      expect(pr.reviewers[0]!.state).toBe("APPROVED");
+      expect(pr.reviewers[0]!.manualReReviewPending).toBe(false);
+      expect(pr.state).toBe("READY_TO_MERGE");
     });
 
     it("points a blocked PR back at its author", async () => {
