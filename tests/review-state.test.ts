@@ -233,6 +233,32 @@ describe("deriveReviewerState with comment reviews", () => {
     expect(deriveReviewerState("CHANGES_REQUESTED", "user-1", events)).toBe("CHANGES_REQUESTED");
   });
 
+  it("counts a conversation comment as a first review", () => {
+    const events = [{ eventType: "PR_COMMENT_ADDED" as const, actorId: "user-1", createdAt: at("2026-08-01T10:00:00Z") }];
+    expect(deriveReviewerState("PENDING", "user-1", events)).toBe("CHANGES_REQUESTED");
+  });
+
+  it("counts commits marked reviewed in the tracker as a review", () => {
+    const events = [
+      push("author", "2026-08-01T10:00:00Z"),
+      { eventType: "PR_COMMITS_REVIEWED" as const, actorId: "user-1", createdAt: at("2026-08-02T10:00:00Z") },
+    ];
+    expect(deriveReviewerState("PENDING", "user-1", events)).toBe("CHANGES_REQUESTED");
+  });
+
+  it("asks a reviewer who commented again when it is re-requested", () => {
+    const events = [
+      { eventType: "PR_COMMENT_ADDED" as const, actorId: "user-1", createdAt: at("2026-08-01T10:00:00Z") },
+      reReviewRequested("user-1", "2026-08-02T10:00:00Z"),
+    ];
+    expect(deriveReviewerState("PENDING", "user-1", events)).toBe("AWAITING_RE_REVIEW");
+  });
+
+  it("ignores comments by other people", () => {
+    const events = [{ eventType: "PR_COMMENT_ADDED" as const, actorId: "user-2", createdAt: at("2026-08-01T10:00:00Z") }];
+    expect(deriveReviewerState("PENDING", "user-1", events)).toBe("AWAITING_FIRST_REVIEW");
+  });
+
   it("lets a later verdict override the comment review", () => {
     const events = [
       commentReview("user-1", "2026-08-01T10:00:00Z"),

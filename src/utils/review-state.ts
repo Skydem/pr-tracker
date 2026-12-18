@@ -76,7 +76,8 @@ function resolveReviewerVerdict(
   events: ReviewEvent[],
   pendingCommitsSince: Date | null
 ): { state: ReviewerState; since: Date } {
-  const lastVerdict = effectiveVerdictBy(userId, events);
+  const effective = effectiveVerdictBy(userId, events);
+  const lastVerdict = effective?.verdict ?? null;
   const hasReviewedBefore = lastVerdict !== null || status !== "PENDING";
 
   if (pendingCommitsSince !== null && hasReviewedBefore) {
@@ -97,7 +98,7 @@ function resolveReviewerVerdict(
     return { state: "APPROVED", since: lastVerdict.createdAt };
   }
 
-  if (status === "PENDING") {
+  if (status === "PENDING" && !effective!.reviewedWithoutVerdict) {
     const since =
       earliestReReviewTriggerAfter(userId, lastVerdict.createdAt, events) ?? lastVerdict.createdAt;
     return { state: "AWAITING_RE_REVIEW", since };
@@ -131,22 +132,30 @@ function earliestManualRequestAfter(userId: string, after: Date, events: ReviewE
   }, null);
 }
 
-function effectiveVerdictBy(userId: string, events: ReviewEvent[]): ReviewEvent | null {
-  const decision = lastVerdictBy(userId, events);
-  const commentReview = lastCommentReviewBy(userId, events);
-  if (commentReview === null) return decision;
-  if (decision !== null && commentReview.createdAt <= decision.createdAt) return decision;
-  if (decision?.eventType === "PR_APPROVED") {
-    const eventsBeforeComment = events.filter((event) => event.createdAt < commentReview.createdAt);
-    const askedAgain = earliestManualRequestAfter(userId, decision.createdAt, eventsBeforeComment) !== null;
-    if (!askedAgain) return decision;
-  }
-  return { ...commentReview, eventType: "PR_CHANGES_REQUESTED" };
+const REVIEWED_WITHOUT_VERDICT_EVENTS: EventType[] = ["PR_REVIEW_COMMENTED", "PR_COMMENT_ADDED", "PR_COMMITS_REVIEWED"];
+
+interface EffectiveVerdict {
+  verdict: ReviewEvent;
+  reviewedWithoutVerdict: boolean;
 }
 
-function lastCommentReviewBy(userId: string, events: ReviewEvent[]): ReviewEvent | null {
+function effectiveVerdictBy(userId: string, events: ReviewEvent[]): EffectiveVerdict | null {
+  const decision = lastVerdictBy(userId, events);
+  const decisionOnly = decision === null ? null : { verdict: decision, reviewedWithoutVerdict: false };
+  const lastLook = lastReviewWithoutVerdictBy(userId, events);
+  if (lastLook === null) return decisionOnly;
+  if (decision !== null && lastLook.createdAt <= decision.createdAt) return decisionOnly;
+  if (decision?.eventType === "PR_APPROVED") {
+    const eventsBeforeLook = events.filter((event) => event.createdAt < lastLook.createdAt);
+    const askedAgain = earliestManualRequestAfter(userId, decision.createdAt, eventsBeforeLook) !== null;
+    if (!askedAgain) return decisionOnly;
+  }
+  return { verdict: { ...lastLook, eventType: "PR_CHANGES_REQUESTED" }, reviewedWithoutVerdict: true };
+}
+
+function lastReviewWithoutVerdictBy(userId: string, events: ReviewEvent[]): ReviewEvent | null {
   return events.reduce<ReviewEvent | null>((latest, event) => {
-    if (event.actorId !== userId || event.eventType !== "PR_REVIEW_COMMENTED") return latest;
+    if (event.actorId !== userId || !REVIEWED_WITHOUT_VERDICT_EVENTS.includes(event.eventType)) return latest;
     return latest === null || event.createdAt > latest.createdAt ? event : latest;
   }, null);
 }

@@ -329,7 +329,7 @@ async function hasReviewedBefore(pr: PRWithReviewers, userId: string): Promise<b
     where: {
       pullRequestId: pr.id,
       actorId: userId,
-      eventType: { in: ["PR_APPROVED", "PR_CHANGES_REQUESTED", "PR_RE_REVIEWED", "PR_REVIEW_COMMENTED"] },
+      eventType: { in: ["PR_APPROVED", "PR_CHANGES_REQUESTED", "PR_RE_REVIEWED", "PR_REVIEW_COMMENTED", "PR_COMMENT_ADDED", "PR_COMMITS_REVIEWED"] },
     },
     select: { id: true },
   });

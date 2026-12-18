@@ -16,7 +16,7 @@ export interface CommitMark {
   requestedAt: Date | null;
 }
 
-const WHOLE_PR_REVIEW_EVENTS = new Set(["PR_APPROVED", "PR_CHANGES_REQUESTED", "PR_RE_REVIEWED", "PR_REVIEW_COMMENTED"]);
+const WHOLE_PR_REVIEW_EVENTS = new Set(["PR_APPROVED", "PR_CHANGES_REQUESTED", "PR_RE_REVIEWED", "PR_REVIEW_COMMENTED", "PR_COMMENT_ADDED", "PR_COMMITS_REVIEWED"]);
 
 export function pendingCommitsFor<T extends ReviewableCommit>(
   reviewerId: string,
