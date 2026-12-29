@@ -81,7 +81,14 @@ vi.mock("../src/db/client.js", () => ({
 }));
 
 vi.mock("../src/services/github-api.service.js", () => ({
-  GitHubApiError: class GitHubApiError extends Error {},
+  GitHubApiError: class GitHubApiError extends Error {
+    constructor(
+      readonly status: number,
+      message: string
+    ) {
+      super(message);
+    }
+  },
   nextPageUrl: vi.fn().mockReturnValue(null),
   githubApiService: {
     hasCredentials: vi.fn().mockReturnValue(false),
@@ -90,6 +97,7 @@ vi.mock("../src/services/github-api.service.js", () => ({
     getPullRequest: vi.fn(),
     getPullRequestReviews: vi.fn().mockResolvedValue([]),
     getPullRequestCommits: vi.fn().mockResolvedValue([]),
+    getTeamMembers: vi.fn().mockResolvedValue([]),
     getCommit: vi.fn().mockResolvedValue(null),
     getUserProfile: vi.fn().mockResolvedValue(null),
   },

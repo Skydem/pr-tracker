@@ -4,6 +4,12 @@ export interface GitHubUser {
   type?: string;
 }
 
+export interface GitHubTeam {
+  id: number;
+  name: string;
+  slug: string;
+}
+
 export interface GitHubRepository {
   name: string;
   full_name: string;
@@ -21,6 +27,7 @@ export interface GitHubPullRequest {
   user: GitHubUser;
   assignees?: GitHubUser[];
   requested_reviewers?: GitHubUser[];
+  requested_teams?: GitHubTeam[];
   head: { ref: string; sha: string };
   base: { ref: string; repo: GitHubRepository };
   created_at: string;
@@ -50,7 +57,7 @@ export interface GitHubPullRequestEvent {
   repository: GitHubRepository;
   sender: GitHubUser;
   requested_reviewer?: GitHubUser;
-  requested_team?: { name: string };
+  requested_team?: GitHubTeam;
 }
 
 export interface GitHubPullRequestReviewEvent {

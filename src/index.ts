@@ -9,6 +9,7 @@ import { createAuthRouter } from "./auth/auth.router.js";
 import { attachViewer, requireAccess } from "./auth/session.js";
 import { registerGrantAccessAction } from "./auth/access-alerts.js";
 import { mountMcp } from "./mcp/index.js";
+import { backfillTeamReviewers } from "./github/teams.js";
 import { registerAllCommands } from "./commands/index.js";
 import { userService } from "./services/user.service.js";
 import { slackService } from "./services/slack.service.js";
@@ -91,6 +92,12 @@ async function main() {
       }
     })
     .catch((error) => console.error("Commit tracking: backfill failed:", error));
+
+  void backfillTeamReviewers()
+    .then((added) => {
+      if (added > 0) console.log(`Team reviewers: added ${added} reviewer(s) to open PRs`);
+    })
+    .catch((error) => console.error("Team reviewers: backfill failed:", error));
 
   // Start both servers
   await app.start();

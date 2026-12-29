@@ -63,6 +63,8 @@ import { commitService } from "../src/services/commit.service.js";
 import { notificationService } from "../src/services/notification.service.js";
 import { commentDebouncer } from "../src/services/comment-debouncer.service.js";
 import { importPullRequest } from "../src/github/import.js";
+import { clearTeamMembersCache } from "../src/github/teams.js";
+import { GitHubApiError, githubApiService } from "../src/services/github-api.service.js";
 import {
   createGitHubWebhookRouter,
   handleGitHubEvent,
@@ -297,13 +299,126 @@ describe("GitHub webhook handler", () => {
         expect(notificationService.notifyAddedReviewers).not.toHaveBeenCalled();
       });
 
-      it("ignores team requests", async () => {
-        await handleGitHubEvent(
-          "pull_request",
-          pullRequestEvent("review_requested", createPullRequest(), { requested_team: { name: "backend" } })
-        );
+      describe("for a team", () => {
+        const frontend = { id: 21, name: "Frontend", slug: "frontend" };
+        const backend = { id: 22, name: "Backend", slug: "backend" };
+        const teamPR = (teams = [frontend], reviewers: (typeof testUsers.author)[] = []) =>
+          createPullRequest({ requested_reviewers: reviewers, requested_teams: teams });
+        const membersBySlug: Record<string, (typeof testUsers.author)[]> = {
+          frontend: [testUsers.author, testUsers.reviewer1, testUsers.reviewer2, testUsers.bot],
+          backend: [testUsers.reviewer2],
+        };
 
-        expect(prService.createOrUpdatePR).not.toHaveBeenCalled();
+        beforeEach(() => {
+          clearTeamMembersCache();
+          vi.mocked(githubApiService.hasCredentials).mockReturnValue(true);
+          vi.mocked(githubApiService.getTeamMembers).mockImplementation(async (_org, slug) => membersBySlug[slug]!);
+          vi.mocked(userService.getUserByGithubId).mockImplementation(async (id) => usersByGithubId[id] as never);
+          vi.mocked(prService.addReviewers).mockResolvedValue([]);
+          vi.mocked(githubApiService.getPullRequest).mockResolvedValue(teamPR());
+          vi.mocked(prisma.pREvent.findFirst).mockResolvedValue(null);
+        });
+
+        it("adds its members, without bots and the opener, and tells only the new ones", async () => {
+          vi.mocked(prService.getPRByNumber).mockResolvedValue(storedPR as never);
+          vi.mocked(prService.addReviewers).mockResolvedValue(["u-mike"]);
+
+          await handleGitHubEvent("pull_request", pullRequestEvent("review_requested", teamPR(), { requested_team: frontend }));
+
+          expect(githubApiService.getTeamMembers).toHaveBeenCalledWith("acme-corp", "frontend");
+          expect(prService.addReviewers).toHaveBeenCalledWith("pr-42", [testUsers.reviewer1, testUsers.reviewer2]);
+          expect(notificationService.notifyAddedReviewers).toHaveBeenCalledWith(storedPR, ["u-mike"]);
+          expect(prisma.pRReviewer.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("stays quiet while the PR is being opened", async () => {
+          vi.mocked(prService.getPRByNumber).mockResolvedValue({ ...storedPR, createdAt: new Date() } as never);
+          vi.mocked(prService.addReviewers).mockResolvedValue(["u-mike"]);
+
+          await handleGitHubEvent("pull_request", pullRequestEvent("review_requested", teamPR(), { requested_team: frontend }));
+
+          expect(notificationService.notifyAddedReviewers).not.toHaveBeenCalled();
+        });
+
+        it("includes its members when the PR is opened", async () => {
+          await handleGitHubEvent("pull_request", pullRequestEvent("opened", teamPR()));
+
+          expect(prService.createOrUpdatePR).toHaveBeenCalledWith(
+            expect.objectContaining({ reviewers: [testUsers.reviewer1, testUsers.reviewer2] })
+          );
+        });
+
+        it("leaves adding members to the team's own event when a draft becomes ready", async () => {
+          await handleGitHubEvent("pull_request", pullRequestEvent("ready_for_review", teamPR()));
+
+          expect(prService.createOrUpdatePR).toHaveBeenCalledWith(expect.objectContaining({ reviewers: [] }));
+        });
+
+        it("keeps handling events when the token cannot read the team", async () => {
+          vi.spyOn(console, "warn").mockImplementation(() => undefined);
+          vi.mocked(githubApiService.getTeamMembers).mockRejectedValue(new GitHubApiError(403, "Forbidden"));
+
+          await handleGitHubEvent("pull_request", pullRequestEvent("opened", teamPR([frontend], [testUsers.reviewer1])));
+          vi.mocked(githubApiService.getPullRequest).mockResolvedValue(teamPR([]));
+          await handleGitHubEvent("pull_request", pullRequestEvent("review_request_removed", teamPR([]), { requested_team: frontend }));
+
+          expect(prService.createOrUpdatePR).toHaveBeenCalledWith(expect.objectContaining({ reviewers: [testUsers.reviewer1] }));
+          expect(prService.removeReviewer).not.toHaveBeenCalled();
+        });
+
+        it("removed: drops members nobody else requested", async () => {
+          vi.mocked(githubApiService.getPullRequest).mockResolvedValue(teamPR([backend]));
+
+          await handleGitHubEvent(
+            "pull_request",
+            pullRequestEvent("review_request_removed", teamPR([backend]), { requested_team: frontend })
+          );
+
+          expect(vi.mocked(prService.removeReviewer).mock.calls).toEqual([["pr-42", testUsers.reviewer1.id]]);
+        });
+
+        it("removed: keeps members requested by name and those who already reviewed", async () => {
+          vi.mocked(githubApiService.getPullRequest).mockResolvedValue(teamPR([], [testUsers.reviewer1]));
+          vi.mocked(prService.createOrUpdatePR).mockResolvedValue({
+            ...storedPR,
+            reviewers: [{ userId: "u-mike", status: "APPROVED" }],
+          } as never);
+
+          await handleGitHubEvent(
+            "pull_request",
+            pullRequestEvent("review_request_removed", teamPR([]), { requested_team: frontend })
+          );
+
+          expect(prService.removeReviewer).not.toHaveBeenCalled();
+        });
+
+        it("removed: drops nobody when the current request state cannot be read", async () => {
+          vi.spyOn(console, "warn").mockImplementation(() => undefined);
+          vi.mocked(githubApiService.getPullRequest).mockRejectedValue(new Error("timeout"));
+
+          await handleGitHubEvent("pull_request", pullRequestEvent("review_request_removed", teamPR([]), { requested_team: frontend }));
+
+          expect(prService.removeReviewer).not.toHaveBeenCalled();
+        });
+
+        it("ignores a team request that was already withdrawn", async () => {
+          vi.mocked(prService.getPRByNumber).mockResolvedValue(storedPR as never);
+          vi.mocked(githubApiService.getPullRequest).mockResolvedValue(teamPR([], [testUsers.reviewer2]));
+
+          await handleGitHubEvent("pull_request", pullRequestEvent("review_requested", teamPR(), { requested_team: frontend }));
+
+          expect(prService.addReviewers).not.toHaveBeenCalled();
+          expect(notificationService.notifyAddedReviewers).not.toHaveBeenCalled();
+        });
+
+        it("keeps a person removed by name while their team is still requested", async () => {
+          await handleGitHubEvent(
+            "pull_request",
+            pullRequestEvent("review_request_removed", teamPR(), { requested_reviewer: testUsers.reviewer1 })
+          );
+
+          expect(prService.removeReviewer).not.toHaveBeenCalled();
+        });
       });
     });
   });

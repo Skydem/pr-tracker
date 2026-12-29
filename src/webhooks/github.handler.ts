@@ -10,12 +10,20 @@ import { commentDebouncer } from "../services/comment-debouncer.service.js";
 import { commitService } from "../services/commit.service.js";
 import { importPullRequest } from "../github/import.js";
 import { isBot, toIncomingPullRequest, verdictFromReviewState } from "../github/pull-request.js";
+import {
+  currentPullRequest,
+  isTeamRequested,
+  requestedTeamReviewers,
+  teamReviewers,
+  toIncomingWithTeams,
+} from "../github/teams.js";
 import type {
   GitHubIssueCommentEvent,
   GitHubPullRequestEvent,
   GitHubPullRequestReviewCommentEvent,
   GitHubPullRequestReviewEvent,
   GitHubRepository,
+  GitHubTeam,
   GitHubUser,
 } from "../types/github.types.js";
 
@@ -128,7 +136,7 @@ async function handlePullRequestEvent(event: GitHubPullRequestEvent): Promise<vo
 async function handlePROpened(event: GitHubPullRequestEvent): Promise<void> {
   await userService.findOrCreateGithubUser(event.sender);
 
-  const pr = await prService.createOrUpdatePR(toIncomingPullRequest(event.pull_request));
+  const pr = await prService.createOrUpdatePR(await toIncomingWithTeams(event.pull_request));
   await commitService.syncCommitsSafely(pr.id);
 
   await prService.logEvent(pr.id, "PR_CREATED", event.sender.id, {
@@ -157,6 +165,11 @@ async function handlePRUpdated(event: GitHubPullRequestEvent, options: { pushed:
 }
 
 async function handleReviewRequested(event: GitHubPullRequestEvent): Promise<void> {
+  if (event.requested_team) {
+    await handleTeamReviewRequested(event, event.requested_team);
+    return;
+  }
+
   const requested = event.requested_reviewer;
   if (!requested || isBot(requested)) return;
 
@@ -194,16 +207,69 @@ async function handleReviewRequested(event: GitHubPullRequestEvent): Promise<voi
     return;
   }
 
-  const isEstablished = existingPR !== null && Date.now() - existingPR.createdAt.getTime() > NEW_PR_GRACE_MS;
-  if (!wasReviewer && isEstablished) {
+  if (!wasReviewer && isEstablished(existingPR)) {
     await notificationService.notifyAddedReviewers(pr, [reviewer.id]);
   }
 }
 
+async function handleTeamReviewRequested(event: GitHubPullRequestEvent, team: GitHubTeam): Promise<void> {
+  const members = await teamReviewers(event.pull_request, team);
+  if (!members) return;
+
+  const current = await currentPullRequest(event.pull_request);
+  if (current && !isTeamRequested(current, team)) return;
+
+  const existingPR = await findPR(event.repository, event.pull_request.number);
+  const { id } = existingPR ?? (await prService.createOrUpdatePR(toIncomingPullRequest(event.pull_request)));
+  const addedIds = await prService.addReviewers(id, members);
+
+  if (addedIds.length > 0 && isEstablished(existingPR)) {
+    await notificationService.notifyAddedReviewers(await prService.getPRWithReviewers(id), addedIds);
+  }
+}
+
+function isEstablished(existingPR: PRWithReviewers | null): boolean {
+  return existingPR !== null && Date.now() - existingPR.createdAt.getTime() > NEW_PR_GRACE_MS;
+}
+
 async function handleReviewRequestRemoved(event: GitHubPullRequestEvent): Promise<void> {
   const pr = await prService.createOrUpdatePR(toIncomingPullRequest(event.pull_request));
-  if (event.requested_reviewer) {
-    await prService.removeReviewer(pr.id, event.requested_reviewer.id);
+
+  if (event.requested_team) {
+    await removeTeamReviewers(event, event.requested_team, pr);
+    return;
+  }
+
+  const removed = event.requested_reviewer;
+  if (!removed) return;
+  const { reviewers: viaTeams } = await requestedTeamReviewers(event.pull_request);
+  if (viaTeams.some((member) => member.id === removed.id)) return;
+  await prService.removeReviewer(pr.id, removed.id);
+}
+
+async function removeTeamReviewers(
+  event: GitHubPullRequestEvent,
+  team: GitHubTeam,
+  pr: PRWithReviewers
+): Promise<void> {
+  const current = await currentPullRequest(event.pull_request);
+  if (!current || isTeamRequested(current, team)) return;
+
+  const [members, viaOtherTeams] = await Promise.all([
+    teamReviewers(current, team),
+    requestedTeamReviewers(current),
+  ]);
+  if (!members || !viaOtherTeams.complete) return;
+
+  const stillRequestedIds = new Set(
+    [...(current.requested_reviewers ?? []), ...viaOtherTeams.reviewers].map((user) => user.id)
+  );
+
+  for (const member of members) {
+    if (stillRequestedIds.has(member.id)) continue;
+    const user = await userService.getUserByGithubId(member.id);
+    if (!user || (await hasReviewedBefore(pr, user.id))) continue;
+    await prService.removeReviewer(pr.id, member.id);
   }
 }
 

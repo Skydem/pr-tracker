@@ -3,6 +3,7 @@ import type {
   GitHubCommit,
   GitHubPullRequest,
   GitHubReview,
+  GitHubUser,
   GitHubUserProfile,
 } from "../types/github.types.js";
 
@@ -45,6 +46,10 @@ class GitHubApiService {
 
   async getPullRequestCommits(owner: string, repo: string, number: number): Promise<GitHubCommit[]> {
     return this.getAllPages<GitHubCommit>(`/repos/${owner}/${repo}/pulls/${number}/commits`);
+  }
+
+  async getTeamMembers(org: string, teamSlug: string): Promise<GitHubUser[]> {
+    return this.getAllPages<GitHubUser>(`/orgs/${org}/teams/${encodeURIComponent(teamSlug)}/members`);
   }
 
   async getCommit(owner: string, repo: string, sha: string): Promise<GitHubCommit | null> {

@@ -11,12 +11,20 @@ export function isBot(user: GitHubUser | null | undefined): boolean {
   return user.type === "Bot" || user.login.endsWith("[bot]");
 }
 
-export function toIncomingPullRequest(pr: GitHubPullRequest, reviews?: GitHubReview[]): IncomingPullRequest {
+export function toIncomingPullRequest(
+  pr: GitHubPullRequest,
+  reviews?: GitHubReview[],
+  teamReviewers: GitHubUser[] = []
+): IncomingPullRequest {
   // The PR's author is left out later, against the author stored in the tracker:
   // after the Bitbucket migration the GitHub opener is not always the real author.
   const requested = (pr.requested_reviewers ?? []).filter((user) => !isBot(user));
   const reviewerVerdicts = reviews ? verdictsFromReviews(reviews) : undefined;
-  const reviewers = uniqueUsers([...requested, ...(reviewerVerdicts ?? []).map((verdict) => verdict.user)]);
+  const reviewers = uniqueUsers([
+    ...requested,
+    ...(reviewerVerdicts ?? []).map((verdict) => verdict.user),
+    ...teamReviewers,
+  ]);
   const requestedIds = new Set(requested.map((user) => user.id));
   const assignees = (pr.assignees ?? []).filter((user) => !isBot(user));
 

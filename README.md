@@ -104,6 +104,7 @@ Create a **fine-grained personal access token** (GitHub → Settings → Develop
 - Resource owner: the organization that owns the repositories (the org may have to approve the token)
 - Repository access: only the tracked repositories
 - Permissions: **Pull requests: Read and write** (write is only needed for the AI review comments), **Contents: Read-only**, **Metadata: Read-only**
+- Organization permissions: **Members: Read-only** (needed to turn a requested team into its individual reviewers)
 
 ```
 GITHUB_TOKEN=github_pat_...
@@ -192,7 +193,7 @@ The first time a GitHub account shows up, the tracker reads its profile name and
 | `SLACK_APP_TOKEN` | No | Slack app token for Socket Mode (`xapp-...`) |
 | `SLACK_ADMIN_USER_ID` | No | Slack user ID for admin commands (`U...`) |
 | `GITHUB_WEBHOOK_SECRET` | Recommended | Secret for validating GitHub webhooks (`X-Hub-Signature-256`); unset means unverified |
-| `GITHUB_TOKEN` | Recommended | Fine-grained PAT; needed for commit tracking, user names, `/pr admin init` and the AI review |
+| `GITHUB_TOKEN` | Recommended | Fine-grained PAT; needed for commit tracking, team reviewers, user names, `/pr admin init` and the AI review |
 | `GITHUB_REPOS` | Recommended | Tracked repositories as `owner/repo`, comma-separated; webhooks for other repositories are ignored |
 | `PORT` | No | Server port (default: 3000) |
 | `AI_REVIEW_REPO_PATH` | No | Absolute path to a checkout of the reviewed repo; enables the dashboard's "Request AI review" button |
